@@ -157,7 +157,7 @@
     u.fill.style.width = pct.toFixed(1) + '%';
     var cur = current();
     var html;
-    if (!manifestLoaded && t.total < 1048576) {
+    if (!manifestLoaded && (t.total < 1048576 || now - started < 3000)) {
       html = 'Starting download…';
     } else if (cur && t.done < t.total) {
       var f = files[cur];

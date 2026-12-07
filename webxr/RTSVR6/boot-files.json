@@ -1,7 +1,7 @@
 {
  "note": "Files vivido-design.com downloads before the Start screen (recorded on the live site; the deploy serves shared assets from ../BattleVR2/).",
  "files": {
-  "load-progress.js": 13330,
+  "load-progress.js": 13356,
   "more-games.js": 1996,
   "js/rts-aframe-bootstrap.js": 1959,
   "css/styles.css": 7117,
