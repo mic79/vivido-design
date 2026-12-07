@@ -33,7 +33,8 @@
   function keyOf(url) {
     try {
       var u = new URL(url, location.href);
-      if (u.origin !== base.origin) return null;
+      // blob: / data: URLs are textures unpacked in memory from a model, not downloads
+      if (u.protocol !== base.protocol || u.origin !== base.origin) return null;
       // files of this game are keyed relative to index.html; files shared from elsewhere on the same
       // site (vivido-design.com serves RTSVR6's big assets from ../BattleVR2/) by their absolute path
       var k = u.pathname.indexOf(base.pathname) === 0
