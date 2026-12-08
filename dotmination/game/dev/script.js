@@ -463,7 +463,14 @@ function clearChainSchedule() {
 
 function delayForDistance(distance) {
   if (gameMode === "realTimeResource" || distance <= 0) return 0;
-  return 0.2;
+  // Each ring has its own beat, measured from the click. A late ring waits
+  // out a full beat instead of catching up, so a busy frame cannot dump
+  // later explosions into the one the player is still watching.
+  const hop = 0.5;
+  if (typeof gsap === "undefined") return hop;
+  const elapsed = gsap.globalTimeline.time() - chainAnchor;
+  const remaining = distance * hop - elapsed;
+  return remaining > 0.05 ? remaining : hop;
 }
 
 function buildDotNeighbors() {
@@ -497,7 +504,6 @@ function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
     const pending = parseInt(neighbor.attr("data-increment"), 10);
     neighbor.attr("data-increment", (Number.isFinite(pending) ? pending : 0) + 1);
     neighbor.addClass("increment");
-    showIncrementAnimation(neighbor, 1, effectivePlayer);
     chainJobs++;
     gsap.delayedCall(delay, incrementDotStage, [neighbor, effectivePlayer, true, nextDistance]);
   });
@@ -1350,10 +1356,9 @@ function haptic(pattern) {
   } catch (e) {}
   return false;
 }
-// Chrome plays the first number as the buzz. A leading 0 is silence, and a
-// Pixel motor does not respond to a few dozen milliseconds.
-const HAPTIC_TAP = 150;
-const HAPTIC_BURST = [180, 70, 220];
+// The original Dotmination pulses: a short tap, and three short ticks on an explosion.
+const HAPTIC_TAP = 10;
+const HAPTIC_BURST = [10, 10, 10];
 
 document.addEventListener("click", function (e) {
   if (e.target.closest(".field")) return;
