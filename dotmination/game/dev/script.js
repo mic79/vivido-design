@@ -461,16 +461,19 @@ function clearChainSchedule() {
   lastChainStepEl = null;
 }
 
-function delayForDistance(distance) {
+function delayForHop(distance, indexInRing) {
   if (gameMode === "realTimeResource" || distance <= 0) return 0;
-  // Each ring has its own beat, measured from the click. A late ring waits
-  // out a full beat instead of catching up, so a busy frame cannot dump
-  // later explosions into the one the player is still watching.
-  const hop = 0.5;
+  // The click and the first cell it sets off happen together. The wave
+  // then runs outward as a short cascade, so a ring flows instead of
+  // popping as one block after a pause.
+  const hop = 0.18;
+  const stagger = 0.07;
+  if (distance === 1 && indexInRing === 0) return 0;
   if (typeof gsap === "undefined") return hop;
   const elapsed = gsap.globalTimeline.time() - chainAnchor;
-  const remaining = distance * hop - elapsed;
-  return remaining > 0.05 ? remaining : hop;
+  const target = (distance - 1) * hop + indexInRing * stagger;
+  const remaining = target - elapsed;
+  return remaining > 0.02 ? remaining : stagger;
 }
 
 function buildDotNeighbors() {
@@ -496,15 +499,15 @@ function buildDotNeighbors() {
 function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
   const originIndex = trgt.index();
   const nextDistance = distanceFromStart + 1;
-  const delay = delayForDistance(nextDistance);
   if (dotNeighbors.length !== dots.length) buildDotNeighbors();
   const neighbors = (dotNeighbors[originIndex] || []).map((index) => $(dots[index]));
   schedulingDepth++;
-  neighbors.forEach((neighbor) => {
+  neighbors.forEach((neighbor, indexInRing) => {
     const pending = parseInt(neighbor.attr("data-increment"), 10);
     neighbor.attr("data-increment", (Number.isFinite(pending) ? pending : 0) + 1);
     neighbor.addClass("increment");
     chainJobs++;
+    const delay = delayForHop(nextDistance, indexInRing);
     gsap.delayedCall(delay, incrementDotStage, [neighbor, effectivePlayer, true, nextDistance]);
   });
   schedulingDepth--;
