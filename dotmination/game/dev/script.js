@@ -51,6 +51,7 @@ let hasConnected = false;
 let connectionState = CONNECTION_STATES.DISCONNECTED;
 let rejoinMatch = false;     // peer: this connection is a return to the current board
 let matchBoardLive = false;  // a match is on the board; reconnect must restore it
+let pendingCatchUp = [];      // peer moves the host has not confirmed yet: { turn, dotIndex }
 
 // Session persistence
 function saveSessionInfo(slotNumber, role) {
@@ -293,12 +294,15 @@ $(".field").off("click", ".dot").on("click", ".dot", function() {
     // Reset the pitch counter at the start of a new move/chain
     chainReactionCounter = 0;
     
-    // If it's multiplayer, send the move to opponent before processing it
-    if (isMultiplayer && conn) {
-      conn.send({
-        type: 'move',
-        dotIndex: $(this).index()
-      });
+    // The turn number lets the host ignore a repeat and lets us resend a move
+    // it missed while its app was in the background.
+    if (isMultiplayer && !isHost) {
+      pendingCatchUp.push({ turn: moveAmount, dotIndex: clickedIndex });
+      if (conn && conn.open) {
+        try { conn.send({ type: 'move', dotIndex: clickedIndex, turn: moveAmount }); } catch (e) { /* resend when the host is back */ }
+      }
+    } else if (isMultiplayer && conn && conn.open) {
+      try { conn.send({ type: 'move', dotIndex: clickedIndex, turn: moveAmount }); } catch (e) { /* link down */ }
     }
     
     $(this).closest(".field").addClass("animating");
@@ -313,6 +317,13 @@ $(".field").off("click", ".dot").on("click", ".dot", function() {
     haptic(HAPTIC_TAP);
   }
 });
+
+function sendCatchUp() {
+  if (isHost || !conn || !conn.open || !pendingCatchUp.length) return;
+  pendingCatchUp.forEach(function (m) {
+    try { conn.send({ type: 'move', dotIndex: m.dotIndex, turn: m.turn }); } catch (e) { /* try again on the next signal */ }
+  });
+}
 
 function nextPlayer() {
   console.log("nextPlayer called. isMultiplayer:", isMultiplayer, "gameMode:", gameMode, "currentPlayer:", currentPlayer);
@@ -2764,6 +2775,7 @@ function setupConnectionHandlers(connection) {
       if (rejoin) updateConnectingOverlay("Reconnected. Restoring the match…");
       else $('.connecting-overlay').remove();
       try { connection.send(rejoin ? { type: 'ready', resume: true } : { type: 'ready' }); } catch (e) { /* channel gone */ }
+      sendCatchUp();
     }
   });
 
@@ -2798,7 +2810,8 @@ function setupConnectionHandlers(connection) {
           mapString: generateMapString(), 
           fieldClasses: $('.field').attr('class'),
           startType: currentStartType, // <<< Send current start type
-          matchStarter: matchStarter // <<< Send who started this match
+          matchStarter: matchStarter, // <<< Send who started this match
+          fresh: true
         });
 
         // Update host UI after clearing
@@ -2834,6 +2847,12 @@ function setupConnectionHandlers(connection) {
       matchBoardLive = true;
       rejoinMatch = false;
       $('.connecting-overlay').remove();
+      if (!data.fresh && !isHost && pendingCatchUp.some(function (m) { return m.turn >= data.moveAmount; })) {
+        console.log("Host is behind a move already played here");
+        sendCatchUp();
+        return;
+      }
+      pendingCatchUp = data.fresh ? [] : pendingCatchUp.filter(function (m) { return m.turn >= data.moveAmount; });
 
       // --- FIX: Stop any ongoing client-side simulation before applying authoritative state ---
       console.log("Stopping client-side simulation due to incoming gameState");
@@ -2876,9 +2895,10 @@ function setupConnectionHandlers(connection) {
       // Rematch flags are now reset in 'rematchReady' handler or hostInitiateRematchStart
     }
     else if (data.type === 'move') {
-      // Process the move visually (simulation)
+      if (typeof data.turn === 'number' && data.turn !== moveAmount) return;
+      var theirTurn = isHost ? currentPlayer === 'player--2' : currentPlayer === 'player--1';
+      if (!theirTurn) return;
       handleOpponentMove(data.dotIndex);
-      // DO NOT update moveAmount here anymore. Rely on gameState message.
     }
     // REMOVED 'turnUpdate' handler block
     else if (data.type === 'gameOver') {
@@ -3039,7 +3059,8 @@ function startMultiplayerGame() {
       currentPlayer: currentPlayer,
       moveAmount: moveAmount,
       mapString: generateMapString(),
-      fieldClasses: $('.field').attr('class')
+      fieldClasses: $('.field').attr('class'),
+      fresh: true
     });
   }
   
@@ -3054,6 +3075,7 @@ function resetMultiplayerState() {
   clearSessionInfo();
   matchBoardLive = false;
   rejoinMatch = false;
+  pendingCatchUp = [];
   
   // Remove any overlays
   $('.connecting-overlay, .waiting-overlay').remove();
@@ -3263,7 +3285,8 @@ function hostInitiateRematchStart() {
       mapString: generateMapString(), 
       fieldClasses: $('.field').attr('class'),
       startType: multiplayerStartType, // <<< Also send startType
-      matchStarter: matchStarter // <<< Send the updated starter
+      matchStarter: matchStarter, // <<< Send the updated starter
+      fresh: true
     });
   }
 
