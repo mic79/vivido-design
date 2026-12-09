@@ -36,6 +36,7 @@ window.showNotice = showNotice;
 var dropTimer = null;
 var reconnectingAfterDrop = false;
 var resumeMatch = false;      // peer: next 'ready' asks the host to continue the same board
+var matchBoardLive = false;   // a match is on the board; reconnect must restore it, not start over
 var opponentAway = false;     // opponent switched to another tab/app (they told us)
 var RETURN_WAIT_MS = 60000;   // a dropped opponent gets this long to come back
 var AWAY_WAIT_MS = 180000;    // …or this long when they said they switched away
@@ -266,8 +267,28 @@ document.addEventListener('visibilitychange', function () {
   if (conn && conn.open && hasConnected) {
     try { conn.send({ type: away ? 'away' : 'back' }); } catch (e) { /* link already gone */ }
   }
-  if (!away) reconnectSignalling();
+  if (!away) {
+    reconnectSignalling();
+    // The link often dies while the app is backgrounded, and that close is easy to miss.
+    resumePeerIfDropped();
+  }
 });
+
+// Peer came back to a match whose link is already gone: rejoin the same seat and board.
+function resumePeerIfDropped() {
+  if (!isMultiplayer || hasConnected || reconnectingAfterDrop || !matchBoardLive) return;
+  var session = getSessionInfo();
+  if (!session || session.role !== 'peer') return;
+  resumeMatch = true;
+  multiplayerStartType = session.startType || multiplayerStartType;
+  isHost = false;
+  connectionState = CONNECTION_STATES.CONNECTING;
+  showOpponentAway(false);
+  showConnectingOverlay();
+  updateConnectingOverlay("Lost the connection to your opponent. Trying to reconnect…");
+  watchForReturn(returnWait());
+  peerRetryLoop(session.slotNumber);
+}
 
 function friendlyConnectionError(type) {
   switch (type) {
@@ -2219,6 +2240,7 @@ $(document).ready(function() {
     console.log("Forcing cleanup before start type selection...");
     cleanup();
     hasSentGameState = false; // <<< Reset this flag during cleanup
+    matchBoardLive = false;
     clearSessionInfo(); // Also clear session info here just in case
  
     multiplayerStartType = $(this).data('start-type');
@@ -2480,6 +2502,7 @@ async function startMultiplayerConnection() { // Added async
 
     console.log('slot.role:', slot.role);
     if (slot.role === 'peer') {
+      if (matchBoardLive) resumeMatch = true;
       await setupPeer(slot.slotNumber); // Added await
     } else {
       await setupHost(slot.slotNumber); // Added await
@@ -2664,25 +2687,13 @@ async function setupPeer(slotNumber) { // Added async
         console.warn("Using fallback STUN servers for P2P connection.");
     }
 
-    // Connect to the host ID matching the chosen start type
+    if (gen !== setupPeerGen) return;
+    // Connect to the host ID matching the chosen start type.
+    // Handlers go on before the channel opens, so the host's board can't arrive unheard.
     const hostID = mpId('host', multiplayerStartType, slotNumber);
     conn = peer.connect(hostID);
-
-    conn.on("open", function() {
-      if (hasConnected) return;
-      hasConnected = true;
-      connectionState = CONNECTION_STATES.CONNECTED;
-      // Remove the overlay immediately upon successful connection
-      $('.connecting-overlay').remove();
-      saveSessionInfo(slotNumber, 'peer');
-      // Coming back after a drop: ask the host to continue the same board
-      const resume = resumeMatch;
-      resumeMatch = false;
-      setupConnectionHandlers(conn);
-      // Send ready signal to host
-      conn.send(resume ? { type: 'ready', resume: true } : { type: 'ready' });
-    });
-    // It's good practice to also handle conn.on('error') here if specific error handling for data connection is needed
+    saveSessionInfo(slotNumber, 'peer');
+    setupConnectionHandlers(conn);
   });
 
   peer.on("disconnected", function () { if (hasConnected) reconnectSignalling(); });
@@ -2696,7 +2707,8 @@ async function setupPeer(slotNumber) { // Added async
     if (reconnectingAfterDrop) { peerRetryAt = Math.min(peerRetryAt, Date.now() + 3000); return; }
     updateConnectingOverlay(friendlyConnectionError(err && err.type));
     cleanup();
-    clearSessionInfo();
+    // A live match keeps its seat, so Retry rejoins that game instead of finding a new one.
+    if (!(matchBoardLive && isMultiplayer)) clearSessionInfo();
     showRetryButton();
   });
 }
@@ -2765,6 +2777,8 @@ async function setupHost(slotNumber) { // Added async
           try { stale.close(); } catch (e) { /* ignore */ }
         }
         conn = newConn;
+        // Listen before "open", then the returning player's board is sent from that open.
+        setupConnectionHandlers(conn);
         // Discord host listening on two ids: keep the one this player used, drop the other
         if (dcAliasPeer) {
           const other = viaPeer === dcAliasPeer ? hostPeer : dcAliasPeer;
@@ -2776,13 +2790,6 @@ async function setupHost(slotNumber) { // Added async
           }
           setTimeout(() => { try { other.destroy(); } catch (e) {} }, 0);
         }
-        conn.on("open", function() {
-          if (hasConnected) return;
-          hasConnected = true;
-          connectionState = CONNECTION_STATES.CONNECTED;
-          // Consider removing overlay here for host too, or in setupConnectionHandlers
-          setupConnectionHandlers(conn);
-        });
       }
     };
     hostPeer.on("connection", (c) => onHostConnection(c, hostPeer, slotNumber));
@@ -2866,7 +2873,13 @@ function sayLeaving() {
     else conn.send({ type: 'leaving' });
   } catch (e) { /* ignore */ }
 }
-window.addEventListener('pagehide', () => { sayLeaving(); try { cleanup(); } catch (e) { /* ignore */ } });
+window.addEventListener('pagehide', (e) => {
+  // A backgrounded app can be frozen and restored. That is not the player leaving.
+  if (e.persisted) return;
+  sayLeaving();
+  try { cleanup(); } catch (err) { /* ignore */ }
+});
+window.addEventListener('pageshow', function () { resumePeerIfDropped(); });
 window.addEventListener('beforeunload', () => {
   sayLeaving();
   // Don't clear session info on page reload
@@ -2927,10 +2940,41 @@ function watchLink(c, onGone) {
   });
 }
 
+// Host: hand the current board back. Does not clear the field. Safe to call twice.
+function hostSendResumeState(connection) {
+  if (!connection || connection.__dotResumed || !connection.open) return;
+  connection.__dotResumed = true;
+  console.log("Host restoring the match for the returning player");
+  try {
+    connection.send({
+      type: 'gameState',
+      currentPlayer: currentPlayer,
+      moveAmount: moveAmount,
+      mapString: generateMapString(),
+      fieldClasses: $('.field').attr('class'),
+      startType: multiplayerStartType,
+      matchStarter: matchStarter
+    });
+  } catch (e) {
+    connection.__dotResumed = false;
+    return;
+  }
+  hasConnected = true;
+  connectionState = CONNECTION_STATES.CONNECTED;
+  matchBoardLive = true;
+  clearDropWatch();
+  opponentAway = false;
+  showOpponentAway(false);
+  $('.connecting-overlay').remove();
+  updatePlayerScoresUI();
+  try { updateTurnIndicator(); } catch (e2) { /* indicator not ready */ }
+}
+
 // Host: start the match by sending the opening board to the player who joined
 function hostSendOpeningBoard() {
   console.log("Host sending initial game state to peer");
   hasSentGameState = true; // Mark that initial state is sent
+  matchBoardLive = true;
 
   // Clear the host's board FIRST using the chosen start type
   clearPlayfield(multiplayerStartType, matchStarter); // <<< PASS THE matchStarter (should be player--1 initially) >>>
@@ -2957,9 +3001,6 @@ function hostSendOpeningBoard() {
 }
 
 function setupConnectionHandlers(connection) {
-  clearDropWatch();
-  opponentAway = false;
-  showOpponentAway(false);
   linkDropped = false;
   watchLink(connection, function () {
     if (conn !== connection) return;
@@ -2974,20 +3015,27 @@ function setupConnectionHandlers(connection) {
   initialSyncComplete = false; // Reset sync flag on new connection setup
 
   conn.on("open", function() {
-    console.log("Connection opened. isMultiplayer:", isMultiplayer);
+    if (conn !== connection) return;
+    console.log("Connection opened. isMultiplayer:", isMultiplayer, "isHost:", isHost);
     connectionState = CONNECTION_STATES.CONNECTED;
     hasConnected = true;
+    opponentAway = false;
+    showOpponentAway(false);
 
-    // Reset hasSentGameState flag when connection is re-established
-    hasSentGameState = false;
-
-    // Remove connecting overlay when connection is established (initial or reconnect)
-    $('.connecting-overlay').remove();
-
-    // If we're the peer, send ready signal immediately
+    // Match already started: the host sends the board itself. Waiting for 'ready'
+    // dropped the rejoin, because that message can arrive before this listener exists
+    // and a plain ready was ignored once the board had been sent.
+    if (isHost && hasSentGameState) {
+      hostSendResumeState(connection);
+      return;
+    }
+    clearDropWatch();
     if (!isHost) {
-      console.log("Peer sending initial ready signal");
-      conn.send({ type: 'ready' });
+      const resume = resumeMatch;
+      resumeMatch = false;
+      if (resume) updateConnectingOverlay("Reconnected. Restoring the match…");
+      else $('.connecting-overlay').remove();
+      try { connection.send(resume ? { type: 'ready', resume: true } : { type: 'ready' }); } catch (e) { /* channel gone */ }
     }
   });
 
@@ -3012,21 +3060,9 @@ function setupConnectionHandlers(connection) {
     if (data.type === 'ready') {
       console.log("Received ready signal");
 
-      // Opponent came back after a drop: continue the same board instead of starting over
-      if (isHost && data.resume && hasSentGameState) {
-        console.log("Opponent returned, resuming the match");
-        conn.send({
-          type: 'gameState',
-          currentPlayer: currentPlayer,
-          moveAmount: moveAmount,
-          mapString: generateMapString(),
-          fieldClasses: $('.field').attr('class'),
-          startType: multiplayerStartType,
-          matchStarter: matchStarter
-        });
-        $('.connecting-overlay').remove();
-        updatePlayerScoresUI();
-        updateTurnIndicator();
+      // Backup for the open-handler send. A ready during a live match never starts a new board.
+      if (isHost && hasSentGameState && (data.resume || reconnectingAfterDrop)) {
+        hostSendResumeState(conn);
         return;
       }
 
@@ -3062,6 +3098,9 @@ function setupConnectionHandlers(connection) {
     // --- End Handle Rematch Ready ---
     else if (data.type === 'gameState') {
       console.log("Received game state");
+      matchBoardLive = true;
+      clearDropWatch();
+      $('.connecting-overlay').remove();
       clearRematchStatus();
 
       // --- FIX: Stop any ongoing client-side simulation before applying authoritative state ---
@@ -3348,6 +3387,8 @@ function resetMultiplayerState() {
   
   cleanup();
   clearSessionInfo();
+  matchBoardLive = false;
+  resumeMatch = false;
   
   // Remove any overlays
   $('.connecting-overlay, .waiting-overlay').remove();
@@ -3392,6 +3433,7 @@ function showConnectingOverlay() {
     // <<< ADD MULTIPLAYER STATE RESET >>>
     cleanup(); // Close PeerJS connections
     clearSessionInfo(); // Clear any saved session
+    matchBoardLive = false;
     isMultiplayer = false; // Explicitly set to false
     isHost = false; // Explicitly set to false
     multiplayerStartType = 'blank'; // <<< Reset start type
@@ -3424,6 +3466,13 @@ function showConnectingOverlay() {
   $('.retry-connection-btn').on('click', function() {
     $(this).hide();
     $('.connecting-spinner').show();
+    // Rejoin the match that was in progress. A fresh search looks connected on this
+    // side and leaves the host on the waiting screen.
+    if (matchBoardLive && getSessionInfo() && getSessionInfo().role === 'peer') {
+      reconnectingAfterDrop = false;
+      resumePeerIfDropped();
+      return;
+    }
     startMultiplayerConnection();
   });
 }

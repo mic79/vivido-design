@@ -49,6 +49,8 @@ let peer, conn, sessionID;
 const MAX_LOBBIES = 10;
 let hasConnected = false;
 let connectionState = CONNECTION_STATES.DISCONNECTED;
+let rejoinMatch = false;     // peer: this connection is a return to the current board
+let matchBoardLive = false;  // a match is on the board; reconnect must restore it
 
 // Session persistence
 function saveSessionInfo(slotNumber, role) {
@@ -2160,6 +2162,8 @@ $(document).ready(function() {
     console.log("Forcing cleanup before start type selection...");
     cleanup();
     hasSentGameState = false; // <<< Reset this flag during cleanup
+    matchBoardLive = false;
+    rejoinMatch = false;
     clearSessionInfo(); // Also clear session info here just in case
  
     multiplayerStartType = $(this).data('start-type');
@@ -2418,6 +2422,7 @@ async function startMultiplayerConnection() { // Added async
 
     console.log('slot.role:', slot.role);
     if (slot.role === 'peer') {
+      if (matchBoardLive) rejoinMatch = true;
       await setupPeer(slot.slotNumber); // Added await
     } else {
       await setupHost(slot.slotNumber); // Added await
@@ -2428,7 +2433,7 @@ async function startMultiplayerConnection() { // Added async
     showRetryButton();
     connectionState = CONNECTION_STATES.DISCONNECTED;
     cleanup(); // Ensure cleanup on setup failure
-    clearSessionInfo();
+    if (!(matchBoardLive && isMultiplayer)) clearSessionInfo();
   }
 }
 
@@ -2567,29 +2572,20 @@ async function setupPeer(slotNumber) { // Added async
         console.warn("Using fallback STUN servers for P2P connection.");
     }
 
-    // Connect to the host ID matching the chosen start type
-    const hostID = `dot-host-${multiplayerStartType}-${slotNumber}`; 
+    // Handlers go on before the channel opens, so the host's board can't arrive unheard.
+    const hostID = `dot-host-${multiplayerStartType}-${slotNumber}`;
     conn = peer.connect(hostID);
-
-    conn.on("open", function() {
-      if (hasConnected) return;
-      hasConnected = true;
-      connectionState = CONNECTION_STATES.CONNECTED;
-      // Remove the overlay immediately upon successful connection
-      $('.connecting-overlay').remove(); 
-      saveSessionInfo(slotNumber, 'peer');
-      setupConnectionHandlers(conn);
-      // Send ready signal to host
-      conn.send({ type: 'ready' });
-    });
-    // It's good practice to also handle conn.on('error') here if specific error handling for data connection is needed
+    saveSessionInfo(slotNumber, 'peer');
+    setupConnectionHandlers(conn);
   });
 
+  const thisPeer = peer;
   peer.on("error", function(err) {
+    if (peer !== thisPeer) return;
     console.error("Peer peer error:", err);
     updateConnectingOverlay(`Connection error: ${err.type}. Please retry.`);
     cleanup();
-    clearSessionInfo();
+    if (!(matchBoardLive && isMultiplayer)) clearSessionInfo();
     showRetryButton();
   });
 }
@@ -2642,20 +2638,21 @@ async function setupHost(slotNumber) { // Added async
 
     peer.on("connection", function(newConn) {
       console.log("Received connection attempt");
-      
-      if (conn) {
+      // A waiting host has conn cleared and hasConnected false. An unfinished
+      // attempt must not block the player's newer one, and must not be closed
+      // by a second listener added after the drop.
+      if (conn && conn.open && hasConnected) {
         console.log("Already connected, rejecting new connection");
         newConn.close();
-      } else {
-        conn = newConn;
-        conn.on("open", function() {
-          if (hasConnected) return;
-          hasConnected = true;
-          connectionState = CONNECTION_STATES.CONNECTED;
-          // Consider removing overlay here for host too, or in setupConnectionHandlers
-          setupConnectionHandlers(conn);
-        });
+        return;
       }
+      if (conn) {
+        const stale = conn;
+        conn = null;
+        try { stale.close(); } catch (e) { /* ignore */ }
+      }
+      conn = newConn;
+      setupConnectionHandlers(conn);
     });
   });
 
@@ -2716,6 +2713,33 @@ function handleOpponentMove(dotIndex) {
   }
 }
 
+// Host: hand the current board back. Does not clear the field. Safe to call twice.
+function hostSendResumeState(connection) {
+  if (!connection || connection.__dotResumed || !connection.open) return;
+  connection.__dotResumed = true;
+  console.log("Host restoring the match for the returning player");
+  try {
+    connection.send({
+      type: 'gameState',
+      currentPlayer: currentPlayer,
+      moveAmount: moveAmount,
+      mapString: generateMapString(),
+      fieldClasses: $('.field').attr('class'),
+      startType: multiplayerStartType,
+      matchStarter: matchStarter
+    });
+  } catch (e) {
+    connection.__dotResumed = false;
+    return;
+  }
+  hasConnected = true;
+  connectionState = CONNECTION_STATES.CONNECTED;
+  matchBoardLive = true;
+  $('.connecting-overlay').remove();
+  updatePlayerScoresUI();
+  try { updateTurnIndicator(); } catch (e2) { /* indicator not ready */ }
+}
+
 function setupConnectionHandlers(connection) {
   console.log("Setting up connection handlers. isMultiplayer:", isMultiplayer, "isHost:", isHost);
   
@@ -2723,20 +2747,23 @@ function setupConnectionHandlers(connection) {
   initialSyncComplete = false; // Reset sync flag on new connection setup
 
   conn.on("open", function() {
-    console.log("Connection opened. isMultiplayer:", isMultiplayer);
+    if (conn !== connection) return;
+    console.log("Connection opened. isMultiplayer:", isMultiplayer, "isHost:", isHost);
     connectionState = CONNECTION_STATES.CONNECTED;
     hasConnected = true;
 
-    // Reset hasSentGameState flag when connection is re-established
-    hasSentGameState = false;
-
-    // Remove connecting overlay when connection is established (initial or reconnect)
-    $('.connecting-overlay').remove();
-
-    // If we're the peer, send ready signal immediately
+    // A live match is restored by the host. Clearing hasSentGameState here used to
+    // make the host ignore the return and keep the waiting screen up.
+    if (isHost && hasSentGameState) {
+      hostSendResumeState(connection);
+      return;
+    }
     if (!isHost) {
-      console.log("Peer sending initial ready signal");
-      conn.send({ type: 'ready' });
+      const rejoin = rejoinMatch;
+      rejoinMatch = false;
+      if (rejoin) updateConnectingOverlay("Reconnected. Restoring the match…");
+      else $('.connecting-overlay').remove();
+      try { connection.send(rejoin ? { type: 'ready', resume: true } : { type: 'ready' }); } catch (e) { /* channel gone */ }
     }
   });
 
@@ -2746,10 +2773,16 @@ function setupConnectionHandlers(connection) {
     if (data.type === 'ready') {
       console.log("Received ready signal");
 
+      if (isHost && hasSentGameState) {
+        hostSendResumeState(conn);
+        return;
+      }
+
       // Only handle ready signal if we're the host and haven't sent game state yet
       if (isHost && !hasSentGameState) {
         console.log("Host sending initial game state to peer");
         hasSentGameState = true; // Mark that initial state is sent
+        matchBoardLive = true;
 
         // Clear the host's board FIRST using the chosen start type
         clearPlayfield(multiplayerStartType, matchStarter); // <<< PASS THE matchStarter (should be player--1 initially) >>>
@@ -2798,6 +2831,9 @@ function setupConnectionHandlers(connection) {
     // --- End Handle Rematch Ready ---
     else if (data.type === 'gameState') {
       console.log("Received game state");
+      matchBoardLive = true;
+      rejoinMatch = false;
+      $('.connecting-overlay').remove();
 
       // --- FIX: Stop any ongoing client-side simulation before applying authoritative state ---
       console.log("Stopping client-side simulation due to incoming gameState");
@@ -2907,12 +2943,22 @@ function setupConnectionHandlers(connection) {
 
   conn.on("close", function() {
     console.log("Connection closed");
+    if (conn !== connection) return;
     handleDisconnection(); // Existing disconnection logic
   });
 }
 
 // Add this at the top with other state variables
 let hasSentGameState = false;
+
+function releaseMatchLink() {
+  hasConnected = false;
+  connectionState = CONNECTION_STATES.CONNECTING;
+  if (!conn) return;
+  const old = conn;
+  conn = null;
+  try { old.close(); } catch (e) { /* already closed */ }
+}
 
 function handleDisconnection() {
   console.log("Handling disconnection");
@@ -2932,103 +2978,30 @@ function handleDisconnection() {
   const currentMode = urlParams.get('mode');
   const isModeSwitch = currentMode !== 'multiplayer';
   
-  if (isModeSwitch) {
-    // This is a mode switch, handle it appropriately
-    if (isHost) {
-      // Host should show reconnection overlay
-      connectionState = CONNECTION_STATES.CONNECTING;
-      showConnectingOverlay();
-      updateConnectingOverlay("Peer disconnected, awaiting reconnect...");
-      
-      // Reset connection state for reconnection
-      if (conn) {
-        conn.close();
-        conn = null;
-      }
-      
-      // Keep the host's peer connection active
-      if (peer) {
-        peer.on("connection", function(newConn) {
-          console.log("Received new connection attempt");
-          
-          conn = newConn;
-          conn.on("open", function() {
-            if (hasConnected) return;
-            hasConnected = true;
-            connectionState = CONNECTION_STATES.CONNECTED;
-            setupConnectionHandlers(conn);
-          });
-        });
-      }
-    } else {
-      // Peer should show alert and reset state
-      alert("Opponent has left the game. Click OK to return to menu.");
-      resetMultiplayerState();
-      
-      // Reset the game mode to regular
-      gameMode = 'regular';
-      $('body')
-        .removeClass('mode-multiplayer')
-        .addClass('mode-regular');
-      
-      // Update URL
-      var newUrl = window.location.pathname + '?mode=regular';
-      window.history.replaceState({}, document.title, newUrl);
-      
-      // Start a new single player game
-      startAnim();
-    }
-  } else {
-    // This is likely a page reload, handle reconnection
-    console.log("Detected page reload, handling reconnection");
-    
-    if (isHost) {
-      // Host should show reconnection overlay
-      connectionState = CONNECTION_STATES.CONNECTING;
-      showConnectingOverlay();
-      updateConnectingOverlay("Peer disconnected, awaiting reconnect...");
-      
-      // Reset connection state for reconnection
-      if (conn) {
-        conn.close();
-        conn = null;
-      }
-      
-      // Keep the host's peer connection active
-      if (peer) {
-        peer.on("connection", function(newConn) {
-          console.log("Received new connection attempt");
-          
-          conn = newConn;
-          conn.on("open", function() {
-            if (hasConnected) return;
-            hasConnected = true;
-            connectionState = CONNECTION_STATES.CONNECTED;
-            setupConnectionHandlers(conn);
-          });
-        });
-      }
-    } else {
-      // Peer should attempt to reconnect
-      connectionState = CONNECTION_STATES.CONNECTING;
-      showConnectingOverlay();
-      updateConnectingOverlay("Reconnecting to host...");
-      
-      // Reset connection state for reconnection
-      if (conn) {
-        conn.close();
-        conn = null;
-      }
-      
-      // Attempt to reconnect using saved session info
-      const sessionInfo = getSessionInfo();
-      if (sessionInfo) {
-        setupPeer(sessionInfo.slotNumber);
-      } else {
-        // If no session info, show retry button
-        showRetryButton();
-      }
-    }
+  if (isModeSwitch && !isHost) {
+    alert("Opponent has left the game. Click OK to return to menu.");
+    resetMultiplayerState();
+    gameMode = 'regular';
+    $('body')
+      .removeClass('mode-multiplayer')
+      .addClass('mode-regular');
+    window.history.replaceState({}, document.title, window.location.pathname + '?mode=regular');
+    startAnim();
+    return;
+  }
+
+  // The host's original listener accepts the next player once the seat is free.
+  // A second listener used to close that new link and leave the waiting screen up.
+  console.log(isHost ? "Host waiting for the opponent to return" : "Peer reconnecting to the host");
+  showConnectingOverlay();
+  updateConnectingOverlay(isHost ? "Peer disconnected, awaiting reconnect..." : "Reconnecting to host...");
+  releaseMatchLink();
+
+  if (!isHost) {
+    rejoinMatch = true;
+    const sessionInfo = getSessionInfo();
+    if (sessionInfo) setupPeer(sessionInfo.slotNumber);
+    else showRetryButton();
   }
 }
 
@@ -3079,6 +3052,8 @@ function resetMultiplayerState() {
   
   cleanup();
   clearSessionInfo();
+  matchBoardLive = false;
+  rejoinMatch = false;
   
   // Remove any overlays
   $('.connecting-overlay, .waiting-overlay').remove();
@@ -3146,6 +3121,16 @@ function showConnectingOverlay() {
   $('.retry-connection-btn').on('click', function() {
     $(this).hide();
     $('.connecting-spinner').show();
+    const session = getSessionInfo();
+    if (matchBoardLive && session && session.role === 'peer') {
+      rejoinMatch = true;
+      multiplayerStartType = session.startType || multiplayerStartType;
+      isHost = false;
+      isMultiplayer = true;
+      updateConnectingOverlay("Reconnecting to host...");
+      setupPeer(session.slotNumber);
+      return;
+    }
     startMultiplayerConnection();
   });
 }
