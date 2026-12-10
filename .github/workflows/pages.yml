@@ -216,3 +216,8 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          # The slim site is under the 1 GB cap, but copying it to Pages
+          # takes longer than the action's 10 minute default. Giving up
+          # cancels a deployment that is still syncing.
+          timeout: 1800000
