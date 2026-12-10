@@ -167,17 +167,12 @@ function startBgHosting() {
   $('.connecting-overlay').remove();
   $('.turn-indicator').remove();
   $('body').removeClass('mode-multiplayer mode-random mode-realTimeResource').addClass('mode-regular');
-  $('.mode-modal .card').removeClass('selected');
-  $('.mode-modal .card[data-mode="regular"]').addClass('selected');
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="regular"]').addClass('selected');
   try { window.history.replaceState({}, document.title, window.location.pathname + '?mode=regular'); } catch (e) { /* not allowed here */ }
   showBgBanner();
   startAnim();
-  // Let them pick a level or a bot game right away
-  $('.list--mode-regular').show();
-  $('.bot-difficulty, .multiplayer-start-options').hide();
-  try { updateLevelList(); } catch (e) { /* list not ready */ }
-  $('.mode-modal').addClass('active');
-  $('body').addClass('modal-open');
+  openMainMenu('mode-regular');
 }
 
 function showBgBanner() {
@@ -360,8 +355,8 @@ function goSinglePlayer() {
   isHost = false;
   gameMode = 'regular';
   $('body').removeClass('mode-multiplayer mode-random').addClass('mode-regular');
-  $('.mode-modal .card').removeClass('selected');
-  $('.mode-modal .card[data-mode="regular"]').addClass('selected');
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="regular"]').addClass('selected');
   var params = new URLSearchParams(window.location.search);
   params.set('mode', 'regular');
   try { window.history.replaceState({}, document.title, window.location.pathname + '?' + params.toString()); } catch (e) { /* not allowed here */ }
@@ -485,7 +480,7 @@ let level = (myDotmination !== null) ? myDotmination.level : 1,
     dotCols;
 
 $('body').addClass('mode-'+gameMode);
-$('.mode-modal .card[data-mode="' + gameMode + '"]').addClass('selected');
+$('.main-menu-modal [data-mode="' + gameMode + '"]').addClass('selected');
 
 $('.level-value').html(level);
 
@@ -505,8 +500,30 @@ let recentBotMoves = []; // Array to keep track of recent bot moves
 
 // Variables for sound pitch progression
 let chainReactionCounter = 0;
+let chainAnchor = 0;
+let chainJobs = 0;
+let schedulingDepth = 0;
+let chainStepShown = 0;
+let lastChainStepEl = null;
+let dotNeighbors = [];
+let chainStyle = "ripple";
+const cellStyleOrder = ["dot", "atom", "blob"];
+let cellStyle = "dot";
+let showStageNumbers = false;
+let hapticEnabled = true;
+let localHapticClick = false;
+try {
+  const savedChain = localStorage.getItem("dotmination-chain");
+  if (savedChain === "classic" || savedChain === "ripple") chainStyle = savedChain;
+  const savedCells = localStorage.getItem("dotmination-cells");
+  if (cellStyleOrder.indexOf(savedCells) !== -1) cellStyle = savedCells;
+  showStageNumbers = localStorage.getItem("dotmination-numbers") === "1";
+  hapticEnabled = localStorage.getItem("dotmination-haptics") !== "0";
+} catch (e) {}
 const basePitch = 1.0;
 const pitchStep = 0.05; // Increase pitch by 5% each time
+const HAPTIC_TAP = 10;
+const HAPTIC_BURST = [10, 10, 10];
 
 // Add after your existing variables
 let isMultiplayer = false;
@@ -642,11 +659,9 @@ $(".field").off("click", ".dot").on("click", ".dot", function(e) {
   // <<< END TUTORIAL CHECK >>>
 
   if (gameMode === 'realTimeResource') {
-    // For RTR mode, the human player is always playerArray[1] ("player--2")
-    // The bot (playerArray[0]) actions are triggered by rtrMode's internal timer.
-    // Ensure current player is set correctly if it affects any shared UI updates, though rtrMode handles most.
-    // currentPlayer = playerArray[1]; // This might be better set at the start of RTR game.
-    rtrMode.handleRealTimeDotClick(clickedDot, playerArray[1]); 
+    localHapticClick = true;
+    rtrMode.handleRealTimeDotClick(clickedDot, playerArray[1]);
+    localHapticClick = false;
     return; // RTR mode handles its own logic post-click
   }
 
@@ -655,6 +670,7 @@ $(".field").off("click", ".dot").on("click", ".dot", function(e) {
     const isMyTurn = (isHost && currentPlayer === "player--1") || (!isHost && currentPlayer === "player--2");
     if (!isMyTurn) {
       console.log("Not your turn");
+      haptic(HAPTIC_TAP);
       return;
     }
   }
@@ -683,7 +699,11 @@ $(".field").off("click", ".dot").on("click", ".dot", function(e) {
       .attr("data-increment", parseInt($(this).attr("data-increment")) + 1)
       .addClass("increment");
     // Pass the initiating player (currentPlayer) to incrementDotStage
+    localHapticClick = true;
     incrementDotStage($(this), currentPlayer);
+    localHapticClick = false;
+  } else {
+    haptic(HAPTIC_TAP);
   }
 });
 
@@ -758,7 +778,15 @@ function playerClassClear() {
   return playerArray.join(" ");
 }
 
-function incrementDotStage(trgt, player = currentPlayer) {
+function incrementDotStage(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
+  if (chainStyle === "ripple") {
+    incrementDotStageRipple(trgt, player, fromQueue, distance);
+    return;
+  }
+  incrementDotStageClassic(trgt, player);
+}
+
+function incrementDotStageClassic(trgt, player = currentPlayer) {
   const dotIndex = trgt.index();
   let isStage4 = trgt.hasClass('stage--4');
 
@@ -804,9 +832,7 @@ function incrementDotStage(trgt, player = currentPlayer) {
       } else if (currStage && i == stage_amount) {
         trgt.removeClass("stage--" + i).removeClass(playerClassClear);
         updatePlayerScoresUI(); // <<< Update score here (dot became neutral)
-        if ("vibrate" in navigator) {
-          window.navigator.vibrate([10, 10, 10]);
-        }
+        haptic(HAPTIC_BURST);
         let k = dots.length;
         while (--k > -1) {
           if (
@@ -835,6 +861,14 @@ function incrementDotStage(trgt, player = currentPlayer) {
 }
 
 function animateNextDot(player = currentPlayer, justCompletedStep2) {
+  if (chainStyle === "ripple") {
+    animateNextDotRipple(player, justCompletedStep2);
+    return;
+  }
+  animateNextDotClassic(player, justCompletedStep2);
+}
+
+function animateNextDotClassic(player = currentPlayer, justCompletedStep2) {
   const effectivePlayer = player;
 
   if ($(".dot.increment").length > 0) {
@@ -885,6 +919,218 @@ function animateNextDot(player = currentPlayer, justCompletedStep2) {
       processingOpponentMove = false;
     }
   }
+}
+
+function haptic(pattern) {
+  if (!hapticEnabled || pattern == null) return false;
+  try {
+    const native = navigator.notification && navigator.notification.vibrate;
+    if (typeof native === "function") {
+      native.call(navigator.notification, pattern);
+      return true;
+    }
+  } catch (e) {}
+  try {
+    if (typeof navigator.vibrate === "function") return navigator.vibrate(pattern);
+  } catch (e) {}
+  return false;
+}
+
+function rippleBounce(dot) {
+  if (chainStyle !== "ripple" || typeof gsap === "undefined" || gameMode === "realTimeResource") return;
+  const el = dot.get(0);
+  if (!el) return;
+  const target = (cellStyle === "blob") ? blobPipFor(el) : el;
+  if (!target) return;
+  gsap.killTweensOf(target);
+  target.classList.add("pip-bounce");
+  gsap.fromTo(target, { "--pip-scale": 1 }, {
+    "--pip-scale": 0.9,
+    duration: 0.2,
+    ease: "power2.inOut",
+    yoyo: true,
+    repeat: 1,
+    overwrite: true,
+    onComplete: function () {
+      target.classList.remove("pip-bounce");
+      target.style.removeProperty("--pip-scale");
+    }
+  });
+}
+
+function showChainStep(step, player) {
+  if (chainStyle !== "ripple" || gameMode === "realTimeResource" || typeof gsap === "undefined") return;
+  const field = document.querySelector(".field");
+  if (!field) return;
+  const el = document.createElement("div");
+  el.className = "chain-step";
+  el.textContent = "Chain x" + step;
+  el.style.color = player === "player--1" ? "var(--color-1)" : "var(--color-2)";
+  field.appendChild(el);
+  lastChainStepEl = el;
+  gsap.fromTo(el, { xPercent: -50, y: 0, opacity: 1 }, {
+    xPercent: -50,
+    y: -220,
+    opacity: 0,
+    duration: 1.4,
+    ease: "power1.out",
+    onComplete: function () {
+      el.remove();
+      if (lastChainStepEl === el) lastChainStepEl = null;
+    }
+  });
+}
+
+function holdLastChainStep() {
+  const el = lastChainStepEl;
+  if (!el || !el.isConnected || typeof gsap === "undefined") return;
+  const y = Number(gsap.getProperty(el, "y")) || 0;
+  gsap.killTweensOf(el);
+  gsap.set(el, { opacity: 1 });
+  gsap.to(el, { y: y - 80, duration: 2.2, ease: "power1.out" });
+  gsap.to(el, {
+    opacity: 0,
+    duration: 0.8,
+    delay: 1.2,
+    ease: "power1.in",
+    onComplete: function () {
+      el.remove();
+      if (lastChainStepEl === el) lastChainStepEl = null;
+    }
+  });
+}
+
+function clearChainSchedule() {
+  if (typeof gsap !== "undefined") {
+    gsap.killTweensOf(incrementDotStage);
+    $(".dot").each(function () {
+      gsap.killTweensOf(this);
+      this.classList.remove("pip-bounce");
+      this.style.removeProperty("--pip-scale");
+    });
+    gsap.killTweensOf(".chain-step");
+  }
+  $(".chain-step").remove();
+  chainAnchor = 0;
+  chainJobs = 0;
+  schedulingDepth = 0;
+  chainStepShown = 0;
+  lastChainStepEl = null;
+}
+
+function delayForHop(distance, indexInRing) {
+  if (gameMode === "realTimeResource" || distance <= 0) return 0;
+  const hop = 0.18;
+  const stagger = 0.07;
+  if (distance === 1 && indexInRing === 0) return 0;
+  if (typeof gsap === "undefined") return hop;
+  const elapsed = gsap.globalTimeline.time() - chainAnchor;
+  const target = (distance - 1) * hop + indexInRing * stagger;
+  const remaining = target - elapsed;
+  return remaining > 0.02 ? remaining : stagger;
+}
+
+function buildDotNeighbors() {
+  const boxes = [];
+  dots.each(function () {
+    const left = parseFloat(this.style.left);
+    const top = parseFloat(this.style.top);
+    boxes.push({ l: left, r: left + dot_size, t: top, b: top + dot_size });
+  });
+  const inset = dot_size * 0.005;
+  dotNeighbors = boxes.map((origin, index) => {
+    const hit = { l: origin.l - inset, r: origin.r + inset, t: origin.t - inset, b: origin.b + inset };
+    const list = [];
+    for (let k = 0; k < boxes.length; k++) {
+      if (k === index) continue;
+      const box = boxes[k];
+      if (!(box.r < hit.l || box.l > hit.r || box.b < hit.t || box.t > hit.b)) list.push(k);
+    }
+    return list;
+  });
+}
+
+function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
+  const originIndex = trgt.index();
+  const nextDistance = distanceFromStart + 1;
+  if (!dotNeighbors || dotNeighbors.length !== dots.length) buildDotNeighbors();
+  const neighbors = (dotNeighbors[originIndex] || []).map((index) => $(dots[index]));
+  schedulingDepth++;
+  neighbors.forEach((neighbor, indexInRing) => {
+    const pending = parseInt(neighbor.attr("data-increment"), 10);
+    neighbor.attr("data-increment", (Number.isFinite(pending) ? pending : 0) + 1);
+    neighbor.addClass("increment");
+    chainJobs++;
+    const delay = delayForHop(nextDistance, indexInRing);
+    gsap.delayedCall(delay, incrementDotStage, [neighbor, effectivePlayer, true, nextDistance]);
+  });
+  schedulingDepth--;
+}
+
+function incrementDotStageRipple(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
+  if (!fromQueue) {
+    clearChainSchedule();
+    chainAnchor = (typeof gsap !== "undefined") ? gsap.globalTimeline.time() : 0;
+    $(".dot.increment").not(trgt).attr("data-increment", "0").removeClass("increment");
+  } else if (chainJobs > 0) {
+    chainJobs--;
+  }
+  rippleBounce(trgt);
+
+  const dotIndex = trgt.index();
+  let isStage4 = trgt.hasClass("stage--4");
+  let justCompletedStep2 = false;
+  if (window.isTutorialMode && window.tutorialStep === 2 && isStage4 && dotIndex === window.tutorialTargetDotIndex && player === "player--2") {
+    justCompletedStep2 = true;
+  }
+  const effectivePlayer = player;
+  const chainStep = distance - 1;
+  if (fromQueue && chainStep > chainStepShown) {
+    chainStepShown = chainStep;
+    showChainStep(chainStep, effectivePlayer);
+  }
+  trgt.attr("data-increment", parseInt(trgt.attr("data-increment")) - 1);
+  if (parseInt(trgt.attr("data-increment")) <= 0) trgt.removeClass("increment");
+  if (!trgt.is('[class*="stage--"]')) {
+    trgt.addClass("stage--1 " + effectivePlayer);
+    showIncrementAnimation(trgt, 1, effectivePlayer);
+    updatePlayerScoresUI();
+  } else {
+    for (let i = 1; i <= stage_amount; i++) {
+      var currStage = trgt.is('[class*="stage--' + i + '"]');
+      if (currStage && i < stage_amount) {
+        trgt.removeClass("stage--" + i).removeClass(playerClassClear).addClass("stage--" + (i + 1) + " " + effectivePlayer);
+        showIncrementAnimation(trgt, 1, effectivePlayer);
+        updatePlayerScoresUI();
+        if (!fromQueue && localHapticClick) haptic(HAPTIC_TAP);
+        animateNextDot(effectivePlayer);
+        return;
+      } else if (currStage && i == stage_amount) {
+        trgt.removeClass("stage--" + i).removeClass(playerClassClear);
+        updatePlayerScoresUI();
+        haptic(HAPTIC_BURST);
+        if (cellStyle === "blob" && blobSplat) blobSplat.play();
+        enqueueExplosionNeighbors(trgt, effectivePlayer, distance);
+      }
+    }
+  }
+  if (!fromQueue && localHapticClick && trgt.is('[class*="stage--"]')) haptic(HAPTIC_TAP);
+  animateNextDot(gameMode === "realTimeResource" ? effectivePlayer : undefined, justCompletedStep2);
+}
+
+function animateNextDotRipple(player = currentPlayer, justCompletedStep2) {
+  if (schedulingDepth > 0 || chainJobs > 0) return;
+  $(".field").removeClass("animating");
+  holdLastChainStep();
+  if (gameMode === "realTimeResource" && typeof rtrMode.clearActiveChainPlayerLock === "function") {
+    rtrMode.clearActiveChainPlayerLock();
+  }
+  if (tutorial.isTutorialActive() && window.tutorialCheckInfo && typeof tutorial.handleTutorialCompletionCheck === "function") {
+    tutorial.handleTutorialCompletionCheck(window.tutorialCheckInfo.step, window.tutorialCheckInfo.index);
+    window.tutorialCheckInfo = null;
+  }
+  if (!isMultiplayer || isHost || !processingOpponentMove) checkDotmination();
+  if (processingOpponentMove) processingOpponentMove = false;
 }
 
 function showIncrementAnimation(targetDot, incrementValue = 1, player = currentPlayer) {
@@ -1163,6 +1409,7 @@ function checkDotmination() {
 }
 
 function setDots() {
+  clearChainSchedule();
   /*winW = $(window).width();
   winH = $(window).height();
   dotRows = Math.floor(winH / (dot_size / 1.25));
@@ -1203,7 +1450,7 @@ function setDots() {
         $(".field").append(
           '<div class="dot rippled" data-index="' +
             dotIndex +
-            '" data-increment="0"><div class="hitarea"></div></div>'
+            '" data-increment="0"><div class="atom" aria-hidden="true"><div class="blob"></div><div class="blob"></div><div class="blob"></div><div class="blob"></div><div class="blob"></div><div class="blob"></div></div><span class="stage-num"></span><div class="hitarea"></div></div>'
         );
         $(".dot:last").css({ top: newY, left: newX });
         dotIndex++;
@@ -1211,22 +1458,23 @@ function setDots() {
     }
   }
   dots = $(".dot"); // Assign to global dots variable
+  buildDotNeighbors();
+  syncBlobLayer();
 }
 //setDots();
 
 // Rippled
 $("body").on("click", ".rippled", function (e) {
   if (!$(this).hasClass("disabled")) {
-    if ("vibrate" in navigator) {
-      window.navigator.vibrate(10);
-    }
-    $(this).append('<div class="ripple ripple-animate"></div>');
-    var ripple = $(this).find(".ripple").last();
-    ripple.removeClass("ripple-animate");
-    ripple.addClass("ripple-animate");
+    const blobClick = cellStyle === "blob" && $(this).hasClass("dot");
+    const host = blobClick ? $(".blob-layer") : $(this);
+    if (!host.length) return;
+    const ripple = $('<div class="ripple ripple-animate"></div>');
+    if (blobClick) ripple.css({ left: this.style.left, top: this.style.top });
+    host.append(ripple);
     setTimeout(function () {
       ripple.remove();
-    }, 400);
+    }, blobClick ? 1400 : 400);
   }
 });
 // END Rippled
@@ -1506,9 +1754,7 @@ function incrementColorsIndex() {
   }
 }
 
-function changeColors() {
-  incrementColorsIndex();
-
+function paintColorGroup() {
   // Get the HEX colors
   const hex1 = colorsArr[colorsIndex][0];
   const hex2 = colorsArr[colorsIndex][1];
@@ -1545,6 +1791,18 @@ function changeColors() {
   }
   // Update the current color (use original HEX)
   gsap.to("html", {duration: 0, "--color-current": colorsArr[colorsIndex][currentColor - 1]});
+  markSettingsSelection();
+}
+
+function changeColors() {
+  incrementColorsIndex();
+  paintColorGroup();
+}
+
+function selectColorGroup(index) {
+  if (index === colorsIndex || index < 0 || index >= colorsArr.length) return;
+  colorsIndex = index;
+  paintColorGroup();
 }
 
 //listen to shake event
@@ -1580,55 +1838,214 @@ $('.modal-close').on('click', function() {
 // END Modal
 
 // --- Main Menu Modal Logic ---
-// Open main menu modal
-$('#main-menu-btn').on('click', function(e) {
-  e.stopPropagation(); // Prevent header clicks if any
-  $('.modal').removeClass('active'); // Close any other open modals
-  $('.main-menu-modal').addClass('active');
-  $('body').addClass('modal-open');
-  // <<< ADD CHECK >>>
-  console.log("Main menu opened. 'How to Play' button exists:", $(".main-menu-modal .btn-main-menu[data-action='how-to-play']").length > 0);
-  // <<< END CHECK >>>
+function markSettingsSelection() {
+  $(".color-swatch").removeClass("selected").attr("aria-pressed", "false");
+  $(".color-swatch[data-colors='" + colorsIndex + "']").addClass("selected").attr("aria-pressed", "true");
+  $(".cell-preview").removeClass("selected").attr("aria-pressed", "false");
+  $(".cell-preview[data-cells='" + cellStyle + "']").addClass("selected").attr("aria-pressed", "true");
+  $(".chain-choice").removeClass("selected").attr("aria-pressed", "false");
+  $(".chain-choice[data-chain='" + chainStyle + "']").addClass("selected").attr("aria-pressed", "true");
+  $(".setting-switch[data-action='numbers']").toggleClass("on", showStageNumbers).attr("aria-pressed", showStageNumbers ? "true" : "false");
+  $(".setting-switch[data-action='haptics']").toggleClass("on", hapticEnabled).attr("aria-pressed", hapticEnabled ? "true" : "false");
+}
+
+function buildColorSwatches() {
+  const row = document.querySelector(".setting-colors");
+  if (!row || row.childElementCount) return;
+  colorsArr.forEach(function (pair, index) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "color-swatch";
+    button.dataset.colors = String(index);
+    button.style.setProperty("--swatch-1", pair[0]);
+    button.style.setProperty("--swatch-2", pair[1]);
+    button.setAttribute("aria-label", "Color set " + (index + 1));
+    row.appendChild(button);
+  });
+}
+
+function applyCellSettings() {
+  $("body").toggleClass("cells-atom", cellStyle === "atom");
+  $("body").toggleClass("cells-blob", cellStyle === "blob");
+  $("body").toggleClass("show-stage-numbers", showStageNumbers);
+  markSettingsSelection();
+  syncBlobLayer();
+}
+
+function blobPipFor(dotEl) {
+  if (!dotEl) return null;
+  const dotsNow = document.querySelectorAll(".field > .dot");
+  const index = Array.prototype.indexOf.call(dotsNow, dotEl);
+  if (index < 0) return null;
+  const pips = document.querySelectorAll(".blob-layer > .blob-pip");
+  return pips[index] || null;
+}
+
+let blobSyncing = false;
+function syncBlobLayer() {
+  if (blobSyncing) return;
+  const field = document.querySelector(".field");
+  if (!field) return;
+  blobSyncing = true;
+  try {
+    let layer = field.querySelector(":scope > .blob-layer");
+    if (cellStyle !== "blob") {
+      if (layer) layer.remove();
+      return;
+    }
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.className = "blob-layer";
+      field.appendChild(layer);
+    }
+    const dotEls = field.querySelectorAll(":scope > .dot");
+    let pips = layer.querySelectorAll(":scope > .blob-pip");
+    if (pips.length !== dotEls.length) {
+      layer.replaceChildren();
+      dotEls.forEach(function () {
+        const pip = document.createElement("div");
+        pip.className = "blob-pip";
+        pip.appendChild(document.createElement("i"));
+        layer.appendChild(pip);
+      });
+      pips = layer.querySelectorAll(":scope > .blob-pip");
+    }
+    dotEls.forEach(function (dot, i) {
+      const pip = pips[i];
+      if (pip.style.left !== dot.style.left) pip.style.left = dot.style.left;
+      if (pip.style.top !== dot.style.top) pip.style.top = dot.style.top;
+      let stage = "0";
+      for (let n = 1; n <= 5; n++) {
+        if (dot.classList.contains("stage--" + n)) stage = String(n);
+      }
+      if (pip.dataset.stage !== stage) pip.dataset.stage = stage;
+      const p1 = dot.classList.contains("player--1");
+      const p2 = dot.classList.contains("player--2");
+      if (pip.classList.contains("player--1") !== p1) pip.classList.toggle("player--1", p1);
+      if (pip.classList.contains("player--2") !== p2) pip.classList.toggle("player--2", p2);
+    });
+  } finally {
+    blobSyncing = false;
+  }
+}
+
+const blobObserver = new MutationObserver(function () {
+  if (cellStyle === "blob") syncBlobLayer();
+});
+const blobField = document.querySelector(".field");
+if (blobField) {
+  blobObserver.observe(blobField, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+}
+
+function showMenuView(view) {
+  const titles = { main: "Menu", settings: "Settings", "mode-regular": "Levels", "mode-random": "Random", "mode-multiplayer": "Multiplayer" };
+  $(".main-menu-modal .menu-view").removeClass("active");
+  const viewEl = $(".main-menu-modal .menu-view-" + view);
+  viewEl.addClass("active");
+  viewEl.find(".bot-difficulty, .list--mode-regular, .multiplayer-start-options").css("display", "");
+  $(".main-menu-modal h2").first().text(titles[view] || "Menu");
+  $(".main-menu-modal").toggleClass("submenu", view !== "main");
+}
+
+function openMainMenu(view) {
+  const modal = $(".main-menu-modal");
+  const next = view || "main";
+  const already = modal.hasClass("active") && $(".menu-view-" + next).hasClass("active");
+  $(".modal").removeClass("active");
+  if (already) {
+    $("body").removeClass("modal-open");
+    return;
+  }
+  showMenuView(next);
+  modal.addClass("active");
+  $("body").addClass("modal-open");
+  if (next === "mode-regular") updateLevelList();
+}
+
+buildColorSwatches();
+applyCellSettings();
+
+document.addEventListener("click", function (e) {
+  if (e.target.closest(".field")) return;
+  let el = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+  while (el && el !== document.documentElement) {
+    if (el.classList.contains("disabled") || el.disabled) return;
+    const style = getComputedStyle(el);
+    const before = getComputedStyle(el, "::before");
+    const pressed = el.tagName === "BUTTON" || el.tagName === "A" || el.getAttribute("role") === "button"
+      || style.cursor === "pointer"
+      || (before.cursor === "pointer" && before.pointerEvents !== "none");
+    if (pressed) {
+      haptic(HAPTIC_TAP);
+      return;
+    }
+    el = el.parentElement;
+  }
+}, true);
+
+$(".main-menu-modal .menu-back").on("click", function () { showMenuView("main"); });
+
+$(".menu-view-settings").on("click", ".color-swatch", function () {
+  selectColorGroup(Number($(this).data("colors")));
 });
 
-// Handle clicks on buttons inside the main menu
+$(".menu-view-settings").on("click", ".cell-preview", function () {
+  const next = $(this).data("cells");
+  if (cellStyleOrder.indexOf(next) === -1 || next === cellStyle) return;
+  cellStyle = next;
+  try { localStorage.setItem("dotmination-cells", cellStyle); } catch (e) {}
+  applyCellSettings();
+});
+
+$(".menu-view-settings").on("click", ".chain-choice", function () {
+  const next = $(this).data("chain");
+  if (next !== "ripple" && next !== "classic" || next === chainStyle) return;
+  chainStyle = next;
+  try { localStorage.setItem("dotmination-chain", chainStyle); } catch (e) {}
+  clearChainSchedule();
+  markSettingsSelection();
+});
+
+$(".menu-view-settings").on("click", ".setting-switch", function () {
+  const action = $(this).data("action");
+  if (action === "numbers") {
+    showStageNumbers = !showStageNumbers;
+    try { localStorage.setItem("dotmination-numbers", showStageNumbers ? "1" : "0"); } catch (e) {}
+    applyCellSettings();
+  } else if (action === "haptics") {
+    hapticEnabled = !hapticEnabled;
+    try { localStorage.setItem("dotmination-haptics", hapticEnabled ? "1" : "0"); } catch (e) {}
+    applyCellSettings();
+    if (hapticEnabled) haptic(HAPTIC_TAP);
+  }
+});
+
+$('#main-menu-btn').on('click', function(e) {
+  e.stopPropagation();
+  $('.modal').removeClass('active');
+  showMenuView("main");
+  $('.main-menu-modal').addClass('active');
+  $('body').addClass('modal-open');
+});
+
 $('.main-menu-modal .btn-main-menu').on('click', function() {
   const action = $(this).data('action');
-  
-  // <<< MODIFIED: Call Tutorial Module for "how-to-play" >>>
   if (action === 'how-to-play') {
     $('.main-menu-modal').removeClass('active');
-    // <<< REMOVE this line: $('body').removeClass('modal-open'); >>>
-    tutorial.startTutorialFlow(); // Call module function
-  } else if (action === 'mode' || action === 'profile') {
-    // Close the main menu modal first for mode/profile actions
+    tutorial.startTutorialFlow();
+  } else if (action === 'profile') {
     $('.main-menu-modal').removeClass('active');
     $('body').removeClass('modal-open');
-    
-    // Perform action after a short delay to allow closing animation
     setTimeout(() => {
-      if (action === 'mode') {
-        // Open the mode selection modal
-        $('.mode-modal').addClass('active');
-        $('body').addClass('modal-open');
-        if($('body').hasClass('modal-open')) { // Re-check just in case
-          updateLevelList(); // Ensure level list is updated if switching to regular
-        }
-      } else if (action === 'profile') {
-        // Open the profile modal
-        $('.profile-modal').addClass('active');
-        $('body').addClass('modal-open');
-        if($('body').hasClass('modal-open')) { // Re-check
-          updateBestTime(); // Update profile times
-        }
-      }
-    }, 100); // Adjust delay if needed
+      $('.profile-modal').addClass('active');
+      $('body').addClass('modal-open');
+      if ($('body').hasClass('modal-open')) updateBestTime();
+    }, 100);
   } else if (action === 'rankings') {
     $('.main-menu-modal').removeClass('active');
     setTimeout(openRankings, 100);
-  } else if (action === 'colors') {
-    // Trigger color change directly without closing the modal
-    changeColors();
+  } else if (action === 'settings') {
+    showMenuView("settings");
   }
 });
 
@@ -1727,42 +2144,18 @@ function updateBestTime() {
 
 // Mode Modal
 // Include .multiplayer footer button in this selector
-$('.level, .random, .multiplayer, .rts, .mode-modal .backdrop').on('click', function(e) { 
-  // Prevent propagation if it's one of the footer buttons to avoid immediate closing
-  if ($(this).hasClass('level') || $(this).hasClass('random') || $(this).hasClass('multiplayer') || $(this).hasClass('rts')) {
-    e.stopPropagation(); 
+$('.level, .random, .multiplayer, .rts, .mode-modal .backdrop').on('click', function(e) {
+  if ($(this).hasClass('backdrop')) {
+    $('body').removeClass('modal-open');
+    return;
   }
-  $('body').toggleClass('modal-open');
-  
-  if($('body').hasClass('modal-open')) {
-    // Ensure the correct mode button is highlighted when modal opens
-    $('.mode-modal .card[data-mode]').removeClass('selected');
-    $('.mode-modal .card[data-mode="' + gameMode + '"]').addClass('selected');
-    
-    // Existing logic for regular mode level list
-    if (gameMode === 'regular') {
-        updateLevelList();
-    }
-    // Show/hide sections based on current gameMode when modal opens
-    if (gameMode === 'random') {
-        $('.mode-modal .list--mode-regular, .mode-modal .multiplayer-start-options').hide();
-        $('.mode-modal .bot-difficulty').show();
-        // Also ensure correct difficulty is selected if random mode is active
-        $('.mode-modal .difficulty-option').removeClass('selected');
-        $('.mode-modal .difficulty-option[data-difficulty="' + botDifficulty + '"]').addClass('selected');
-    } else if (gameMode === 'regular') {
-        $('.mode-modal .bot-difficulty, .mode-modal .multiplayer-start-options').hide();
-        $('.mode-modal .list--mode-regular').show();
-    } else if (gameMode === 'multiplayer') {
-        $('.mode-modal .list--mode-regular, .mode-modal .bot-difficulty').hide();
-        $('.mode-modal .multiplayer-start-options').show();
-        // Potentially select the current multiplayerStartType if applicable
-    }
-
-  } else {
-    // Modal is closing, ensure body class is consistent if mode changed inside modal but not applied
-    // This might need more robust state management if changes can be abandoned in modal
-  }
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  const view = $(this).hasClass('level') ? 'mode-regular'
+    : $(this).hasClass('random') ? 'mode-random'
+    : $(this).hasClass('multiplayer') ? 'mode-multiplayer'
+    : 'main';
+  openMainMenu(view);
 });
 
 // Update difficulty option handler to match level selection pattern
@@ -1776,10 +2169,13 @@ $('body').on('click', '.difficulty-option', function(e) {
   
   // Update bot difficulty setting
   botDifficulty = $(this).data('difficulty');
-  
+
   // Close the modal and update game mode
+  leaveOngoingMatch('random');
   $('body').removeClass('modal-open');
   gameMode = 'random';
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="random"]').addClass('selected');
   
   // Update body classes
   $('body')
@@ -1905,6 +2301,11 @@ var incrementSound = new Howl({
   volume: 0.25 // Adjust volume as needed
 });
 
+var blobSplat = new Howl({
+  src: ["./sounds/blob-splat.mp3"],
+  volume: 0.55
+});
+
 var logoRings = CSSRulePlugin.getRule(".intro .logo:before");
 
 $(".intro").on("click", ".logo:not(.disabled)", function() {
@@ -1974,8 +2375,8 @@ function signinAnim() {
         if (map) {
           console.log("Intro onComplete: mode=random with map. Relying on document.ready map load.");
           $('body').removeClass('mode-regular mode-multiplayer').addClass('mode-random');
-          $('.mode-modal .card').removeClass('selected');
-          $('.mode-modal .card[data-mode="random"]').addClass('selected');
+          $('.main-menu-modal [data-mode]').removeClass('selected');
+          $('.main-menu-modal [data-mode="random"]').addClass('selected');
         } else {
           startAnim(); // New random game
         }
@@ -1988,8 +2389,8 @@ function signinAnim() {
         $('body')
           .removeClass('mode-regular mode-multiplayer mode-random')
           .addClass('mode-realTimeResource');
-        $('.mode-modal .card').removeClass('selected');
-        $('.mode-modal .card[data-mode="realTimeResource"]').addClass('selected');
+        $('.main-menu-modal [data-mode]').removeClass('selected');
+        $('.main-menu-modal [data-mode="realTimeResource"]').addClass('selected');
         startAnim();
         console.log("Intro onComplete: mode=realTimeResource from URL. Started RTS mode.");
       } else if (mode === 'regular') { // Explicit regular mode from URL
@@ -2065,8 +2466,8 @@ $(document).ready(function() {
       .removeClass('mode-regular mode-multiplayer') 
       .addClass('mode-random');
     
-    $('.mode-modal .card').removeClass('selected');
-    $('.mode-modal .card[data-mode="random"]').addClass('selected');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="random"]').addClass('selected');
     $('.difficulty-option').removeClass('selected');
     $('.difficulty-option[data-difficulty="' + botDifficulty + '"]').addClass('selected');
 
@@ -2086,8 +2487,8 @@ $(document).ready(function() {
     $('body')
       .removeClass('mode-regular mode-multiplayer mode-random')
       .addClass('mode-realTimeResource');
-    $('.mode-modal .card').removeClass('selected');
-    $('.mode-modal .card[data-mode="realTimeResource"]').addClass('selected');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="realTimeResource"]').addClass('selected');
     startAnim();
   } else {
     // Tutorial.checkStartTutorial() handles other startup scenarios including calling startAnim if needed
@@ -2113,8 +2514,8 @@ function checkUrlParameters() {
     $('body')
       .removeClass('mode-random mode-regular mode-multiplayer')
       .addClass('mode-'+gameMode);
-    $('.mode-modal .card').removeClass('selected');
-    $('.mode-modal .card[data-mode="' + gameMode + '"]').addClass('selected');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="' + gameMode + '"]').addClass('selected');
     console.log("-------------------------------> set selected.");
     
     if (mode === 'regular') {
@@ -2139,14 +2540,7 @@ function checkUrlParameters() {
       if (connectionState === CONNECTION_STATES.DISCONNECTED) {
         isHost = true; // Assume hosting if loading directly into MP mode
         
-        // Open the mode modal and show start options
-        $('.mode-modal').addClass('active');
-        $('body').addClass('modal-open');
-        
-        // Hide other irrelevant sections
-        $('.mode-modal .list--mode-regular, .mode-modal .bot-difficulty, .mode-modal .game-id-display, .mode-modal .game-id-input').hide();
-        // Show multiplayer relevant sections
-        $('.mode-modal .multiplayer-start-options').show();
+        openMainMenu('mode-multiplayer');
          
         // Deprecated joining via URL ID - The UI for starting/joining a multiplayer game 
         // is now primarily driven by user interaction with the modal after 
@@ -2225,21 +2619,21 @@ $(document).ready(function() {
   checkUrlParameters();
   
   // Add the multiplayer button and options to the modal
-  if ($('.mode-modal .card[data-mode="multiplayer"]').length === 0) {
+  if ($('.main-menu-modal [data-mode="multiplayer"]').length === 0) {
     console.log("Adding multiplayer button to modal");
     
     // Get styling from an existing button
-    var $existingButton = $('.mode-modal .card[data-mode="random"]');
+    var $existingButton = $('.main-menu-modal [data-mode="random"]');
     var buttonClass = $existingButton.attr('class');
     
     // Create the button with matching styling
     var $newButton = $('<div class="' + buttonClass + '" data-mode="multiplayer"><h1><i class="fas fa-users"></i></h1><p class="text-center">Multiplayer<br><!--<span class="x-small" style="position: absolute; transform: translateX(-50%);">on same WIFI</span>--></p></div>');
     
     // Add it after the random button
-    $('.mode-modal .card[data-mode="random"]').after($newButton);
+    $('.main-menu-modal [data-mode="random"]').after($newButton);
 
     if(gameMode === 'multiplayer') {
-      $('.mode-modal .card[data-mode="multiplayer"]').addClass('selected');
+      $('.main-menu-modal [data-mode="multiplayer"]').addClass('selected');
     }
   }
 
@@ -2258,13 +2652,18 @@ $(document).ready(function() {
     multiplayerStartType = $(this).data('start-type');
     console.log("Start type selected:", multiplayerStartType);
 
-    // <<< CLOSE THE MODAL >>>
-    $('.mode-modal').removeClass('active');
+    $('.main-menu-modal, .mode-modal').removeClass('active');
     $('body').removeClass('modal-open');
 
     // Set state *after* cleanup and type selection
+    if (bgHosting) { bgHosting = false; $('.bg-wait').remove(); }
+    leaveOngoingMatch('multiplayer');
     isMultiplayer = true;
+    isHost = true;
     gameMode = 'multiplayer';
+    $('body').removeClass('mode-regular mode-random mode-realTimeResource').addClass('mode-multiplayer');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="multiplayer"]').addClass('selected');
     
     // Update URL for multiplayer mode
     var newUrl = window.location.pathname + '?mode=multiplayer';
@@ -2356,8 +2755,8 @@ function showWaitingOverlay() {
       gameMode = 'regular';
       
       // Update the UI to reflect the mode change - ensure proper selection in modal
-      $('.mode-modal .card').removeClass('selected');
-      $('.mode-modal .card[data-mode="regular"]').addClass('selected');
+      $('.main-menu-modal [data-mode]').removeClass('selected');
+      $('.main-menu-modal [data-mode="regular"]').addClass('selected');
       
       // Update body classes
       $('body')
@@ -3229,8 +3628,8 @@ function setupConnectionHandlers(connection) {
 
          // Update the UI to reflect the mode change
          $('body').removeClass('mode-multiplayer mode-random').addClass('mode-regular');
-         $('.mode-modal .card').removeClass('selected');
-         $('.mode-modal .card[data-mode="regular"]').addClass('selected');
+         $('.main-menu-modal [data-mode]').removeClass('selected');
+         $('.main-menu-modal [data-mode="regular"]').addClass('selected');
          $('.list--mode-regular').show(); // Ensure level list is visible if modal opens
          $('.bot-difficulty, .multiplayer-options, .game-id-display, .game-id-input').hide(); // Hide other mode sections
          $('.turn-indicator').remove(); // Remove turn indicator
@@ -3473,13 +3872,10 @@ function showConnectingOverlay() {
       .addClass('mode-regular');
     
     // Update mode selection in modal
-    $('.mode-modal .card').removeClass('selected');
-    $('.mode-modal .card[data-mode="regular"]').addClass('selected');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="regular"]').addClass('selected');
     
-    // Show the mode modal with levels list
-    $('.mode-modal').addClass('active');
-    $('body').addClass('modal-open');
-    $('.list--mode-regular').show();
+    openMainMenu('mode-regular');
     updateLevelList(); // <<< ADD THIS CALL
     
     // Hide bot difficulty section
@@ -3685,8 +4081,12 @@ $('.difficulty-option[data-difficulty="random"], .difficulty-option[data-difficu
   botDifficulty = $(this).data('difficulty');
 
   // Close the modal and update game mode
+  leaveOngoingMatch('random');
   $('body').removeClass('modal-open');
+  $('.main-menu-modal, .mode-modal').removeClass('active');
   gameMode = 'random';
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="random"]').addClass('selected');
 
   // Update body classes
   $('body')
@@ -3701,86 +4101,60 @@ $('.difficulty-option[data-difficulty="random"], .difficulty-option[data-difficu
   startAnim();
 });
 
-// --- REFACTORED MODE MODAL HANDLERS --- 
-
-// Handler specifically for Mode Selection Buttons (Regular, Random, Multiplayer, RealTimeResource)
-$('.mode-modal .wrapper').on('click', 'div[data-mode]', function(e) {
-  // If we're currently in multiplayer mode, notify the other player before cleaning up
-  if (isMultiplayer && conn && $(this).data('mode') !== 'multiplayer') {
-    conn.send({ type: 'modeSwitch' });
-    setTimeout(() => {
+// A submenu only shows its choices. The match in progress stays as it is until a level,
+// a difficulty, or a multiplayer start type is actually chosen.
+function leaveOngoingMatch(nextMode) {
+  if (gameMode === 'realTimeResource' && nextMode !== 'realTimeResource') {
+    try { rtrMode.stopRealTimeResourceGame(); } catch (e) {}
+  }
+  if (!bgHosting && isMultiplayer && nextMode !== 'multiplayer') {
+    if (conn) {
+      try { conn.send({ type: 'modeSwitch' }); } catch (e) {}
+    }
+    setTimeout(function () {
       cleanup();
       clearSessionInfo();
       $('.connecting-overlay, .waiting-overlay').remove();
     }, 100);
+    multiplayerStartType = 'blank';
+    isHost = false;
   }
-  
+  if (nextMode !== 'multiplayer') {
+    $('.turn-indicator').remove();
+    isMultiplayer = false;
+  }
+}
+
+// --- REFACTORED MODE MODAL HANDLERS --- 
+
+// Handler specifically for Mode Selection Buttons (Regular, Random, Multiplayer, RealTimeResource)
+$('.main-menu-modal .menu-view').on('click', 'div[data-mode]', function(e) {
   const newMode = $(this).data('mode');
   console.log("Mode button clicked (div[data-mode]):", newMode);
 
-  // Stop RTR mode if switching away from it
-  if (gameMode === 'realTimeResource' && newMode !== 'realTimeResource') {
-    rtrMode.stopRealTimeResourceGame();
-  }
-
-  gameMode = newMode;
-
-  // General cleanup: hide all specific sections first
-  $('.list--mode-regular, .bot-difficulty, .multiplayer-start-options, .game-id-display, .game-id-input').hide();
-
-  if (isMultiplayer && gameMode !== 'multiplayer') { 
-    multiplayerStartType = 'blank'; 
-    $('.turn-indicator').remove();
-    isMultiplayer = false; 
-  }
-
-  if (gameMode === 'multiplayer') {
+  if (newMode === 'multiplayer') {
     e.preventDefault();
-    e.stopPropagation(); 
-    isMultiplayer = true;
-    isHost = true; 
-    
-    var newUrl = window.location.pathname + '?mode=multiplayer';
-    window.history.replaceState({}, document.title, newUrl);
-    
-    $('.multiplayer-start-options').show();
-    
-    $('.mode-modal .wrapper div[data-mode]').removeClass('selected');
-    $(this).addClass('selected');
-    
-    $('body')
-      .removeClass('mode-random mode-regular mode-realTimeResource modal-open') // Added mode-realTimeResource
-      .addClass('mode-multiplayer modal-open'); 
-    
+    e.stopPropagation();
+    showMenuView('mode-multiplayer');
     return false;
-  } else if (gameMode === 'regular') {
-    $('.list--mode-regular').show();
-    $('body')
-      .removeClass('mode-random mode-multiplayer mode-realTimeResource modal-open') // Added mode-realTimeResource
-      .addClass('mode-regular modal-open'); 
-    $('.mode-modal .wrapper div[data-mode]').removeClass('selected');
-    $(this).addClass('selected');
-    updateLevelList(); 
-    return; 
-  } else if (gameMode === 'random') {
-    $('.bot-difficulty').show();
-    botDifficulty = 'random'; 
-    $('.difficulty-option').removeClass('selected');
-    $('.difficulty-option[data-difficulty="random"]').addClass('selected');
-    $('body')
-      .removeClass('mode-regular mode-multiplayer mode-realTimeResource modal-open') // Added mode-realTimeResource
-      .addClass('mode-random modal-open'); 
-    $('.mode-modal .wrapper div[data-mode]').removeClass('selected');
-    $(this).addClass('selected');
-  } else if (gameMode === 'realTimeResource') {
+  } else if (newMode === 'regular') {
+    showMenuView('mode-regular');
+    updateLevelList();
+    return;
+  } else if (newMode === 'random') {
+    showMenuView('mode-random');
+    return;
+  } else if (newMode === 'realTimeResource') {
+    leaveOngoingMatch('realTimeResource');
+    gameMode = newMode;
     // No specific sub-options for RTR mode in the modal currently
     // Close modal and start game
     $('body')
       .removeClass('mode-regular mode-random mode-multiplayer modal-open')
       .addClass('mode-realTimeResource'); 
-    $('.mode-modal .wrapper div[data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
     $(this).addClass('selected');
-    $('.mode-modal').removeClass('active'); // Close modal
+    $('.main-menu-modal, .mode-modal').removeClass('active');
     $('body').removeClass('modal-open');   // Remove modal-open class
     var newUrl = window.location.pathname + '?mode=realTimeResource';
     window.history.replaceState({}, document.title, newUrl);
@@ -3790,20 +4164,24 @@ $('.mode-modal .wrapper').on('click', 'div[data-mode]', function(e) {
 });
 
 // Handler specifically for Level Selection Buttons
-$('.mode-modal .wrapper').on('click', '.btn-level', function(e) {
+$('.main-menu-modal .menu-view').on('click', '.btn-level', function(e) {
   console.log("Level button clicked:", $(this).data('level'));
+  leaveOngoingMatch('regular');
   gameMode = 'regular';
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="regular"]').addClass('selected');
   level = $(this).data('level');
   $('.level-value').html(level);
   
   var newUrl = window.location.pathname + '?mode=regular&level=' + level;
   window.history.replaceState({}, document.title, newUrl);
   
-  $('.mode-modal .wrapper .btn-level').removeClass('selected'); 
+  $('.btn-level').removeClass('selected');
   $(this).addClass('selected');
 
   // Set correct body class for regular mode
   $('body').removeClass('mode-random mode-multiplayer modal-open').addClass('mode-regular');
+  $('.main-menu-modal, .mode-modal').removeClass('active');
   
   startAnim();
 });
@@ -3905,8 +4283,8 @@ function transitionToLevel1AfterTutorial() {
     try { window.history.replaceState({}, document.title, window.location.pathname + '?' + params.toString()); } catch (e) { /* not allowed here */ }
     $('body').removeClass('mode-random mode-multiplayer').addClass('mode-regular');
     $('.level-value').html(level);
-    $('.mode-modal .card').removeClass('selected');
-    $('.mode-modal .card[data-mode="regular"]').addClass('selected');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="regular"]').addClass('selected');
     startAnim();
     console.log("Transitioned to Level 1 after tutorial action.");
 }
@@ -4017,10 +4395,8 @@ const START_TYPE_LABEL = { 'blank': 'Blank Start', 'half-filled': 'Half-Filled S
 
 // Join the waiting player: the same steps as Game Modes → Multiplayer → start type
 function joinWaitingMatch(type) {
-  $('.main-menu-modal').removeClass('active');
-  $('.mode-modal').addClass('active');
-  $('body').addClass('modal-open');
-  $('.mode-modal div[data-mode="multiplayer"]').first().trigger('click');
+  openMainMenu('main');
+  $('.main-menu-modal [data-mode="multiplayer"]').first().trigger('click');
   setTimeout(function () {
     $('.start-type-option[data-start-type="' + type + '"]').first().trigger('click');
   }, 150);
