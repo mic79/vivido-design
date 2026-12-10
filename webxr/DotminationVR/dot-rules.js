@@ -7,8 +7,10 @@
 //  Tap     an empty dot or one of your own (Real-Time: own dots only) → +1 stage,
 //          a dot always takes the colour of whoever incremented it.
 //  Burst   incrementing a stage-5 dot empties it and queues +1 on every neighbour.
-//          Queued increments run one at a time, lowest dot index first; dots that
-//          already burst can be refilled by the same chain (original animateNextDot).
+//          'ripple' (default): each blast hits its neighbours on its own timer, ring by
+//          ring (flatscreen dev version). 'classic': queued increments run one at a time,
+//          lowest dot index first (original animateNextDot). Either way, dots that
+//          already burst can be refilled by the same chain.
 //  Score   sum of stages of your dots (original calculatePlayerScore).
 //  Win     after ≥2 moves, the opponent has no dots left ("Dotmination!").
 (function (global) {
@@ -20,6 +22,24 @@
   var OWNER = { none: 0, blue: 1, red: 2, virus: 3 };
   var OWNER_NAME = ['none', 'blue', 'red', 'virus'];
   var CHAIN_CAP = 4000; // safety only — original has none
+
+  // Chain method (SETTINGS → CHAINS). 'ripple' = the flatscreen dev version's new chain
+  // (script.js delayForHop): every blast hits its neighbours on its own timer, so the
+  // wave runs outward ring by ring. 'classic' = one pending dot at a time, lowest index
+  // first, 0.1 s apart. The two can end on different boards.
+  var CHAIN_KEY = 'dotminationvr.chain.v1';
+  var RIPPLE_HOP = 180;     // ms per ring outward (delayForHop hop 0.18)
+  var RIPPLE_STAGGER = 70;  // ms between dots of one ring (stagger 0.07)
+  function loadChainMode() {
+    try { return localStorage.getItem(CHAIN_KEY) === 'classic' ? 'classic' : 'ripple'; } catch (e) { return 'ripple'; }
+  }
+  var chainMode = loadChainMode();
+  function getChainMode() { return chainMode; }
+  function setChainMode(m) {
+    chainMode = m === 'classic' ? 'classic' : 'ripple';
+    try { localStorage.setItem(CHAIN_KEY, chainMode); } catch (e) { /* storage blocked */ }
+    return chainMode;
+  }
 
   function code(side) { return typeof side === 'number' ? side : (OWNER[side] || 0); }
   function isEven(n) { return n % 2 === 0; }
@@ -118,6 +138,8 @@
     opts = opts || {};
     var c = code(who);
     if (!this.canTap(c, i, opts.ownOnly)) return null;
+    var mode = opts.chain === 'classic' || opts.chain === 'ripple' ? opts.chain : chainMode;
+    if (mode === 'ripple') return this._applyRipple(c, i, opts);
     var owner = this.owner, stage = this.stage, nbs = this.layout.neighbors;
     var n = owner.length;
     var pending = new Uint16Array(n);
@@ -144,6 +166,59 @@
       for (var q = 0; q < n; q++) if (pending[q] > 0) { next = q; break; }
     }
     res.truncated = guard >= CHAIN_CAP;
+    res.chain = 'classic';
+    return res;
+  };
+
+  /** One dot's increment (shared by both chain methods). Returns true if it burst. */
+  function hitDot(st, idx, c, res, t) {
+    var owner = st.owner, stage = st.stage;
+    if (owner[idx] !== 0 && owner[idx] !== c) res.captured++;
+    if (stage[idx] < STAGES) {
+      stage[idx] += 1;
+      owner[idx] = c;
+      if (res.steps) res.steps.push({ i: idx, o: c, s: stage[idx], kind: 'grow', by: c, t: t });
+      return false;
+    }
+    stage[idx] = 0;
+    owner[idx] = 0;
+    res.bursts++;
+    if (res.steps) res.steps.push({ i: idx, o: 0, s: 0, kind: 'burst', nb: st.layout.neighbors[idx], by: c, t: t });
+    return true;
+  }
+
+  /**
+   * Ripple chain (flatscreen dev script.js enqueueExplosionNeighbors / delayForHop),
+   * simulated on a clock so it is deterministic. Each step gets t = ms after the tap.
+   */
+  State.prototype._applyRipple = function (c, i, opts) {
+    var res = { cell: i, owner: c, bursts: 0, captured: 0, steps: opts.noSteps ? null : [], chain: 'ripple' };
+    var jobs = [];   // { at, seq, i, d } — run in time order, ties in scheduling order
+    var seq = 0, guard = 0;
+    var self = this;
+    function spread(from, d, now) {
+      var list = self.layout.neighbors[from];
+      for (var k = 0; k < list.length; k++) {
+        var delay;
+        if (d === 1 && k === 0) delay = 0;
+        else {
+          var remaining = (d - 1) * RIPPLE_HOP + k * RIPPLE_STAGGER - now;
+          delay = remaining > 20 ? remaining : RIPPLE_STAGGER;
+        }
+        jobs.push({ at: now + delay, seq: seq++, i: list[k], d: d });
+      }
+    }
+    if (hitDot(this, i, c, res, 0)) spread(i, 1, 0);
+    while (jobs.length && guard++ < CHAIN_CAP) {
+      var best = 0;
+      for (var j = 1; j < jobs.length; j++) {
+        if (jobs[j].at < jobs[best].at || (jobs[j].at === jobs[best].at && jobs[j].seq < jobs[best].seq)) best = j;
+      }
+      var job = jobs.splice(best, 1)[0];
+      if (hitDot(this, job.i, c, res, job.at)) spread(job.i, job.d + 1, job.at);
+    }
+    res.truncated = guard >= CHAIN_CAP;
+    res.durationMs = res.steps && res.steps.length ? res.steps[res.steps.length - 1].t : 0;
     return res;
   };
 
@@ -243,6 +318,7 @@
 
   global.DotRules = {
     STAGES: STAGES, ROWS: ROWS, COLS: COLS, OWNER: OWNER, OWNER_NAME: OWNER_NAME,
-    code: code, layoutFor: layoutFor, rng: rng, newSeed: newSeed, State: State
+    code: code, layoutFor: layoutFor, rng: rng, newSeed: newSeed, State: State,
+    getChainMode: getChainMode, setChainMode: setChainMode
   };
 })(typeof window !== 'undefined' ? window : globalThis);

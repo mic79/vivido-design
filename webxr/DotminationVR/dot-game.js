@@ -28,7 +28,18 @@
   var PROGRESS_KEY = 'dotminationvr-progress';
   var MAX_LEVEL = 200;
 
+  var BG_KEY = 'dotminationvr-background';   // 'basic' (default: steadiest frame rate) | '3d'
+
   function otherSide(side) { return side === 'blue' ? 'red' : 'blue'; }
+
+  /** 3D background wanted? ?env=void forces the plain arena, any other ?env= forces 3D. */
+  function bg3dPref() {
+    try {
+      var q = new URLSearchParams(global.location.search).get('env');
+      if (q) return q !== 'void';
+      return global.localStorage.getItem(BG_KEY) === '3d';
+    } catch (e) { return false; }
+  }
 
   // Original localStorage shape: { level, levels: { levelN: { time: 'mm:ss' | null } } }
   function loadProgress() {
@@ -244,11 +255,57 @@
 
     _placeOfflinePlayer: function () {
       if (global.isMultiplayer || global.isMobileSpectator) return;
-      var seat = this.seatPose('blue');
+      this._placeAtSeat('blue');
+    },
+
+    // ── Your play spot: where you last moved / turned to at your seat is kept for next time.
+    // Stored relative to the seat (dx, dy, dz in the seat's own frame + extra turn), so it
+    // fits the red seat across the board too.
+    _PLAY_POSE_KEY: 'dotminationvr.playpose.v1',
+
+    _loadPlayPose: function () {
+      try {
+        var p = JSON.parse(localStorage.getItem(this._PLAY_POSE_KEY) || 'null');
+        if (p && isFinite(p.dx) && isFinite(p.dy) && isFinite(p.dz) && isFinite(p.dyaw)) return p;
+      } catch (e) { /* storage blocked / bad data */ }
+      return null;
+    },
+
+    /** Put the player at a play seat, with their saved offset and turn. */
+    _placeAtSeat: function (side) {
+      var seat = this.seatPose(side);
       var player = document.getElementById('player');
       if (!player || !seat) return;
-      player.setAttribute('position', seat.x + ' 0 ' + seat.z);
-      player.object3D.rotation.y = THREE.MathUtils.degToRad(seat.ry || 0);
+      var ry = THREE.MathUtils.degToRad(seat.ry || 0);
+      var p = this._loadPlayPose() || { dx: 0, dy: 0, dz: 0, dyaw: 0 };
+      var off = new THREE.Vector3(p.dx, 0, p.dz).applyAxisAngle(new THREE.Vector3(0, 1, 0), ry);
+      player.object3D.position.set(seat.x + off.x, (seat.y || 0) + p.dy, seat.z + off.z);
+      player.object3D.rotation.y = ry + p.dyaw;
+      player.object3D.updateMatrixWorld(true);
+      this._poseSeat = side;
+      this._poseSavedAt = 0;
+    },
+
+    /** Called every frame: while you're at a play seat, remember where you've moved to. */
+    _trackPlayPose: function (now) {
+      if (!this._poseSeat || global.isMobileSpectator || now - (this._poseSavedAt || 0) < 1000) return;
+      this._poseSavedAt = now;
+      var seat = this.seatPose(this._poseSeat);
+      var player = document.getElementById('player');
+      if (!player || !seat) return;
+      var po = player.object3D;
+      var ry = THREE.MathUtils.degToRad(seat.ry || 0);
+      var off = new THREE.Vector3(po.position.x - seat.x, 0, po.position.z - seat.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), -ry);
+      var dyaw = po.rotation.y - ry;
+      dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+      var p = {
+        dx: Math.round(off.x * 1000) / 1000, dy: Math.round((po.position.y - (seat.y || 0)) * 1000) / 1000,
+        dz: Math.round(off.z * 1000) / 1000, dyaw: Math.round(dyaw * 10000) / 10000
+      };
+      var str = JSON.stringify(p);
+      if (str === this._poseLastStr) return;
+      this._poseLastStr = str;
+      try { localStorage.setItem(this._PLAY_POSE_KEY, str); } catch (e) { /* storage blocked */ }
     },
 
     /** Lobby boardSize slot (inherited from StacksVR) = bot difficulty: 4 Normal, 6 Harder. */
@@ -403,6 +460,12 @@
 
     _makeBoardLabel: function (board, p) {
       var lab = this._makeCanvasPlane(0.78, 0.13, 1024, 170);
+      // Scores + clock live on their own thin strip (same spot as the second line, y 132 of 170): they change
+      // every second and with every chain step, and re-uploading the whole glowing 1024x170 label for that
+      // dropped frames on Quest. The big glowing title only changes when the turn does.
+      lab.sub = this._makeCanvasPlane(0.78, 0.13 * 64 / 170, 1024, 64);
+      lab.sub.group.position.y = (85 - 132) / 170 * 0.13;
+      lab.group.add(lab.sub.group);
       lab.group.position.set(p.x, p.y + board.view.height / 2 + 0.1, p.z);
       lab.group.rotation.y = p.yaw;
       this._sceneRoot.add(lab.group);
@@ -410,43 +473,55 @@
     },
 
     _drawLabel: function (lab, lines, color) {
-      var key = JSON.stringify(lines) + color;
-      if (lab.last === key) return;
-      lab.last = key;
-      var ctx = lab.ctx;
-      var W = lab.canvas.width;
-      var H = lab.canvas.height;
-      ctx.clearRect(0, 0, W, H);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = "700 82px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
-      // Glow from layered outlines (this redraws every second for the clock; shadowBlur was slow)
-      var ty = lines[1] ? 58 : H / 2;
-      ctx.lineJoin = 'round'; ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.2; ctx.lineWidth = 20; ctx.strokeText(lines[0] || '', W / 2, ty);
-      ctx.globalAlpha = 0.4; ctx.lineWidth = 9; ctx.strokeText(lines[0] || '', W / 2, ty);
-      ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff';
-      ctx.fillText(lines[0] || '', W / 2, ty);
-      if (lines[1]) {
-        ctx.font = "700 50px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
-        if (typeof lines[1] === 'string') {
+      if (lab.last === '') { lab.last0 = lab.last1 = null; }   // forced redraw
+      var FONT = "'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
+      var segs = lines[1] && typeof lines[1] !== 'string' ? lines[1] : null;
+      var key0 = (lines[0] || '') + '|' + (segs ? '#segs' : (lines[1] || '')) + '|' + color;
+      var key1 = segs ? JSON.stringify(segs) : '';
+      lab.last = key0 + key1;
+      var W = lab.canvas.width, H = lab.canvas.height, ctx;
+      if (lab.last0 !== key0) {        // title (+ a plain second line): changes with the turn / match state
+        lab.last0 = key0;
+        ctx = lab.ctx;
+        ctx.clearRect(0, 0, W, H);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '700 82px ' + FONT;
+        // Glow from layered outlines (shadowBlur was slow)
+        var ty = lines[1] ? 58 : H / 2;
+        ctx.lineJoin = 'round'; ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.2; ctx.lineWidth = 20; ctx.strokeText(lines[0] || '', W / 2, ty);
+        ctx.globalAlpha = 0.4; ctx.lineWidth = 9; ctx.strokeText(lines[0] || '', W / 2, ty);
+        ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff';
+        ctx.fillText(lines[0] || '', W / 2, ty);
+        if (lines[1] && !segs) {
+          ctx.font = '700 50px ' + FONT;
           ctx.fillStyle = color;
           ctx.fillText(lines[1], W / 2, 132);
-        } else {
-          // [{t, c}] segments: each player's points stay in that player's colour
-          var segs = lines[1], total = 0, k;
+        }
+        lab.tex.needsUpdate = true;
+      }
+      var sub = lab.sub;
+      if (sub && lab.last1 !== key1) {   // scores + clock: [{t, c}] segments, each player's points in their colour
+        lab.last1 = key1;
+        ctx = sub.ctx;
+        var SW = sub.canvas.width, SH = sub.canvas.height;
+        ctx.clearRect(0, 0, SW, SH);
+        if (segs) {
+          ctx.textBaseline = 'middle';
+          ctx.font = '700 50px ' + FONT;
+          var total = 0, k;
           for (k = 0; k < segs.length; k++) total += ctx.measureText(segs[k].t).width;
-          var x = W / 2 - total / 2;
+          var x = SW / 2 - total / 2;
           ctx.textAlign = 'left';
           for (k = 0; k < segs.length; k++) {
             ctx.fillStyle = segs[k].c || color;
-            ctx.fillText(segs[k].t, x, 132);
+            ctx.fillText(segs[k].t, x, SH / 2);
             x += ctx.measureText(segs[k].t).width;
           }
-          ctx.textAlign = 'center';
         }
+        sub.tex.needsUpdate = true;
       }
-      lab.tex.needsUpdate = true;
     },
 
     _placeStationCards: function () {
@@ -466,6 +541,8 @@
       if (this._stationCards[side]) return this._stationCards[side];
       var card = this._makeCanvasPlane(0.34, 0.5, 480, 702);
       card.group.children[1].visible = false; // one-sided: faces its own seat
+      // Same colours as the menu / stats cards (their canvases are sRGB too)
+      if ('colorSpace' in card.tex && THREE.SRGBColorSpace) card.tex.colorSpace = THREE.SRGBColorSpace;
       card.side = side;
       this._sceneRoot.add(card.group);
       this._stationCards[side] = card;
@@ -483,42 +560,57 @@
       var key = [nick, mode, bestLine, f.blocks, f.blockRate, f.attacks, f.attackRate, f.time.slice(0, -3)].join('|');
       if (card.last === key) return;
       card.last = key;
+      // Same look as the menu / stats cards: rounded slate panel, tiles, small caps labels
       var ctx = card.ctx;
       var W = card.canvas.width;
       var H = card.canvas.height;
+      var FONT = "'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
+      var UI = global.DotUI;
+      var rr = function (x, y, w, h, r) {
+        if (UI && UI.roundRect) { UI.roundRect(ctx, x, y, w, h, r); return; }
+        ctx.beginPath(); ctx.rect(x, y, w, h);
+      };
+      var col = this._sideColorCss(side);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, W, H);
-      ctx.fillStyle = 'rgba(6,8,14,0.55)';
-      ctx.fillRect(0, 0, W, H);
+      var m = 16, px = 34;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 14;
+      rr(m, m, W - 2 * m, (bestLine ? 610 : 560) - m, 30);   // ends under its content
+      ctx.fillStyle = 'rgba(47,79,79,0.96)';
+      ctx.fill();
+      ctx.restore();
+      // Header: colour dot + name in the player's colour
+      ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      var left = 18;
-      var rateX = 250;
-      var y = 52;
-      ctx.fillStyle = this._sideColorCss(side);
-      ctx.font = "700 46px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
-      ctx.fillText(String(nick || ''), left, y);
-      y += 52;
-      ctx.fillStyle = '#ffffff';
-      function block(label, main, rate) {
-        ctx.font = "400 36px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
-        ctx.fillText(label, left, y);
-        y += 52;
-        ctx.font = "700 72px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
-        ctx.fillText(String(main), left, y);
-        if (rate != null && rate !== '') {
-          ctx.font = "400 38px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
-          ctx.fillText(String(rate) + '/min', rateX, y);
-        }
-        y += 78;
-      }
-      block('Mode', mode, null);   // as in the 2D footer: Level N / Random / Multiplayer
-      block('Moves', f.blocks, null); // no per-minute rate: StacksVR speed stat, meaningless turn-based
-      block('Chains', stats.chains | 0, null);
-      block('Time', f.time, null);
-      if (bestLine) {                // Level mode: your best · world best, under the match time
-        ctx.font = "400 34px 'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
+      ctx.beginPath(); ctx.arc(px + 14, 74, 14, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+      ctx.font = '700 46px ' + FONT;
+      ctx.fillStyle = col;
+      ctx.fillText(String(nick || ''), px + 40, 76);
+      function tile(x, y, w, h, label, value, size) {
+        rr(x, y, w, h, 20);
+        ctx.fillStyle = '#3b6161';
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.font = '700 25px ' + FONT;
         ctx.fillStyle = '#b4c8c8';
-        ctx.fillText(bestLine, left, y - 18);
+        ctx.fillText(label, x + 20, y + 30);
+        ctx.font = '700 ' + size + 'px ' + FONT;
+        ctx.fillStyle = '#ffffff';
+        var v = String(value);
+        while (size > 30 && ctx.measureText(v).width > w - 40) { size -= 4; ctx.font = '700 ' + size + 'px ' + FONT; }
+        ctx.fillText(v, x + 20, y + 30 + (h - 30) / 2 + 4);
+      }
+      var tw = W - 2 * px, half = (tw - 14) / 2;
+      tile(px, 116, tw, 104, 'MODE', mode, 50);
+      tile(px, 234, half, 128, 'MOVES', f.blocks, 64);
+      tile(px + half + 14, 234, half, 128, 'CHAINS', stats.chains | 0, 64);
+      tile(px, 376, tw, 150, 'TIME', f.time, 78);
+      if (bestLine) {                // Level mode: your best · world best, under the match time
+        ctx.textAlign = 'center';
+        ctx.font = '700 30px ' + FONT;
+        ctx.fillStyle = '#b4c8c8';
+        ctx.fillText(bestLine, W / 2, 566);
       }
       card.tex.needsUpdate = true;
     },
@@ -696,7 +788,13 @@
           self._lastTriggerAt = self._lastTriggerAt || {};
           if (tNow - (self._lastTriggerAt[id] || 0) < 150) return;
           self._lastTriggerAt[id] = tNow;
-          if (menuOpen() && id === 'rightHand') return;
+          // Menu sheet open: the lasers belong to the menu. Only the Menu pill under the board
+          // (which closes it again) takes the press; nothing reaches the board behind the sheet.
+          if (menuOpen()) {
+            var fp = self._uiPickHand && self._uiPickHand(hand);
+            if (fp && fp.btn && fp.card === self._foot) self._uiPress(fp, hand);
+            return;
+          }
           // Hands-only: a pinch right after a finger poke is the same intent — don't tap twice
           if (evt && evt.detail && evt.detail.handInput &&
               performance.now() - (self._lastPokeAt[id] || 0) < 600) return;
@@ -996,17 +1094,19 @@
       }
       if (!this._dualBotPreview && bursts >= 2) { // a chain = 2+ explosions from one move
         this._showChainPopup(board, 'Chain ×' + bursts, this._sideColorCss(actor));
+        // DYNAMIC music: a chain throws the song wide open for a moment
+        this._musicKick = Math.max(this._musicKick || 0, Math.min(1, 0.45 + bursts / 10));
       }
       this._refreshScores();
       if (window.matchRecorder && !this._dualBotPreview) {
         window.matchRecorder.recordEvent('move', {
-          k: board.key, actor: actor, i: idx, snap: board.serialize(),
+          k: board.key, actor: actor, i: idx, ch: res && res.chain, snap: board.serialize(),
           scores: { blue: this.modes.scores.blue, red: this.modes.scores.red }
         });
       }
       if (info.local && global.isMultiplayer && !this._dualBotPreview && global.sendCupEvent) {
         global.sendCupEvent({
-          kind: 'move', k: board.key, actor: actor, i: idx, turnNo: info.turnNo,
+          kind: 'move', k: board.key, actor: actor, i: idx, ch: res && res.chain, turnNo: info.turnNo,
           ex: bursts, snap: board.serialize(),
           scores: { blue: this.modes.scores.blue, red: this.modes.scores.red }
         });
@@ -1018,10 +1118,23 @@
 
     _onViewStep: function (board, kind, step) {
       this._refreshScores();   // label redraws on its own 200 ms tick, not on every step
-      // Original incrementSound: sonar ping, pitch 1.0 + 0.05 per increment of the move, vol 0.25
-      if (global.StacksAudio && global.StacksAudio.ping) {
+      // Original incrementSound: sonar ping, pitch 1.0 + 0.05 per increment of the move, vol 0.25.
+      // Ripple chain (steps carry t), like the flatscreen dev version: only a dot that grows
+      // pings (an explosion itself is silent), +5% each time, no ceiling, reset by the next tap.
+      // Volume: the ping file is very quiet (peaks at -32 dBFS), so 1.0 (was 0.25) to sit with the music.
+      // DYNAMIC (SETTINGS → MUSIC): growing dots play the song's scale on its beat instead.
+      var ripple = step && step.t != null;
+      var SA = global.StacksAudio;
+      var vol = this._dualBotPreview ? 0.25 : 1.0;
+      if (SA && SA.isDynamic && SA.isDynamic() && SA.musicalPing) {
+        if (kind === 'grow') {
+          board._pitch = (board._pitch || 0) + 1;
+          SA.musicalPing(board._pitch - 1, vol);
+        }
+      } else if (SA && SA.ping && (!ripple || kind === 'grow')) {
         board._pitch = (board._pitch || 0) + 1;
-        global.StacksAudio.ping(Math.min(3, 1.0 + 0.05 * (board._pitch - 1)), this._dualBotPreview ? 0.1 : 0.25);
+        var rate = 1.0 + 0.05 * (board._pitch - 1);
+        SA.ping(ripple ? rate : Math.min(3, rate), vol);
       }
       if (kind === 'burst' && this._mySeatSide()) {
         this._pulseHaptic(document.getElementById('rightHand'), 0.35, 25); // original navigator.vibrate
@@ -1255,7 +1368,7 @@
       var res = null;
       // Replay the move locally (rules are deterministic) for the original step animation
       if (evt.snap && (evt.snap.rev | 0) === b.rev + 1 && b.turn === evt.actor && b.state.canTap(evt.actor, evt.i)) {
-        res = b.state.apply(evt.actor, evt.i);
+        res = b.state.apply(evt.actor, evt.i, { chain: evt.ch || 'classic' }); // the mover's chain method
       }
       if (evt.snap) b.state.load(evt.snap);
       b.turn = evt.snap && evt.snap.turn ? evt.snap.turn : otherSide(evt.actor);
@@ -1802,17 +1915,21 @@
       var mesh = new THREE.Mesh(
         new THREE.PlaneGeometry(1.1, 0.55),
         new THREE.MeshBasicMaterial({
-          map: tex, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide
+          map: tex, transparent: true, depthWrite: false, depthTest: false, toneMapped: false, side: THREE.DoubleSide
         })
       );
-      mesh.position.set(0, 2.42, 0);
-      var player = document.getElementById('player');
-      if (player && player.object3D) {
-        var look = new THREE.Vector3();
-        player.object3D.getWorldPosition(look);
-        look.y = mesh.position.y;
-        mesh.lookAt(look);
-      }
+      // Centred on the playfield, a hair in front of it on the viewer's side (drawn on top anyway,
+      // so no offset is needed to clear the dots — and none means no parallax from an angle)
+      var bv = this.boards && this.boards.shared && this.boards.shared.view;
+      var bp = bv && bv.root ? bv.root.position : new THREE.Vector3(0, 1.38, 0);
+      var look = new THREE.Vector3(bp.x, bp.y, bp.z + 1);
+      var cam = this.el.sceneEl && this.el.sceneEl.camera;
+      if (cam) cam.getWorldPosition(look);
+      var side = look.z >= bp.z ? 1 : -1;
+      mesh.position.set(bp.x, bp.y, bp.z + side * 0.02);
+      mesh.renderOrder = 31;   // over the dots and any card
+      look.y = mesh.position.y;
+      mesh.lookAt(look);
       this._sceneRoot.add(mesh);
       this._matchBanner = { mesh: mesh, tex: tex };
     },
@@ -3070,6 +3187,9 @@
       underGlow.name = 'arena-underglow';
       root.add(underGlow);
       this._arenaUnderGlow = underGlow;
+      // Walk limit for every background: the head stays inside this inner floor circle (r 3.4), so the outer
+      // floor edge and whatever lies beyond it stay scenery (locomotion.js reads DotPlatformRadius).
+      global.DotPlatformRadius = 3.2;
 
       // Station floor plates (black squares + neon diamond rings) removed —
       // they z-fought / flickered against the arena ground.
@@ -3107,8 +3227,12 @@
       root.add(haze);
       this._arenaHaze = haze;
 
-      // Optional surrounding environment (prototype; ?env=void keeps the plain arena)
-      if (global.DotEnvironments) {
+      // Optional surrounding 3D background (neon city), off by default (Quest frame rate).
+      // Menu → SETTINGS → BACKGROUND, remembered; ?env=void / ?env=city force it. Not built at all
+      // while BASIC is chosen.
+      this._envRoot = root;
+      this._envOn = bg3dPref();
+      if (global.DotEnvironments && this._envOn) {
         try { this._envGroup = global.DotEnvironments.buildObservatory(root, sceneEl); } catch (e) { console.warn('[env] observatory failed', e); }
         if (this._envGroup) { horizon.visible = false; haze.visible = false; }
       }
@@ -3137,6 +3261,24 @@
       root.add(keyFill);
     },
 
+    /** True while the 3D background is shown (the plain arena otherwise). */
+    isBackground3d: function () {
+      return !!(this._envGroup && this._envOn);
+    },
+
+    /** Switch between the 3D background and the plain arena (cheaper on Quest); remembered. */
+    setBackground3d: function (on) {
+      on = !!on;
+      try { localStorage.setItem(BG_KEY, on ? '3d' : 'basic'); } catch (e) { /* private mode */ }
+      if (on && !this._envGroup && global.DotEnvironments && this._envRoot) {
+        try { this._envGroup = global.DotEnvironments.buildObservatory(this._envRoot, this.el.sceneEl); } catch (e) { console.warn('[env] build failed', e); }
+      }
+      this._envOn = on;
+      if (this._envGroup && this._envGroup.userData.setActive) this._envGroup.userData.setActive(on);
+      this.applyPassthroughVisuals(!!(global.StacksPassthrough && global.StacksPassthrough.enabled));
+      return this.isBackground3d();
+    },
+
     /**
      * Quest passthrough look (VRLeague-style): stay in immersive-ar and only
      * show/hide an opaque shell. Transparent clear ⇒ room; opaque dome ⇒ VR void.
@@ -3147,12 +3289,13 @@
       var scene3d = sceneEl && sceneEl.object3D;
       var root = this._sceneRoot;
       var showShell = !on;
+      var env3d = this.isBackground3d();
 
       if (this._arenaGround) this._arenaGround.visible = showShell;
       if (this._arenaUnderGlow) this._arenaUnderGlow.visible = showShell;
-      if (this._arenaHorizon) this._arenaHorizon.visible = showShell && !this._envGroup;
-      if (this._arenaHaze) this._arenaHaze.visible = showShell && !this._envGroup;
-      if (this._envGroup) this._envGroup.visible = showShell;
+      if (this._arenaHorizon) this._arenaHorizon.visible = showShell && !env3d;
+      if (this._arenaHaze) this._arenaHaze.visible = showShell && !env3d;
+      if (this._envGroup) this._envGroup.visible = showShell && env3d;
 
       // Full-sphere veil so AR alpha-blend can't leak room when PASS is off
       if (root && THREE && !this._arenaPassVeil) {
@@ -3172,7 +3315,7 @@
         this._arenaPassVeil = veil;
       }
       // The observatory's own sky (r=400) is the backdrop; the r=12 veil would hide it
-      if (this._arenaPassVeil) this._arenaPassVeil.visible = showShell && !this._envGroup;
+      if (this._arenaPassVeil) this._arenaPassVeil.visible = showShell && !env3d;
 
       if (!sceneEl || !scene3d) return;
 
@@ -3209,8 +3352,27 @@
     _updateCupStatsHUD: function () {
       if (!this.matchStats) return;
       var now = performance.now();
-      this._drawStationCard('blue', this.matchStats.blue, now);
-      this._drawStationCard('red', this.matchStats.red, now);
+      // Only during a real match (not the demo, the tutorial, a replay or between matches)
+      var show = !!this.matchActive && !this._dualBotPreview && !this._tutorial && !global.replayActive;
+      var self = this;
+      ['blue', 'red'].forEach(function (side) {
+        var card = self._ensureStationCard(side);
+        card.group.visible = show;
+        if (!show) return;
+        self._placeStationCard(side, card);
+        self._drawStationCard(side, self.matchStats[side], now);
+      });
+    },
+
+    /** Where the tutorial card goes: left of the board on that seat's side, angled towards that
+     *  seat (the opponent's is mirrored on the far side). */
+    _placeStationCard: function (side, card) {
+      var v = this.boards && this.boards.shared && this.boards.shared.view;
+      if (!v) return;
+      var p = v.root.position, s = side === 'red' ? -1 : 1;   // blue seat at +z
+      var x = p.x - s * (v.width / 2 + 0.2), z = p.z + s * 0.06;
+      card.group.position.set(x, p.y + 0.04, z);
+      card.group.rotation.set(0, this._seatYaw(card.group.position), 0);   // angled to its seat, like the tutorial card
     },
 
     /** Nickname floats above each seat, facing the opponent (who is the one reading it). */
@@ -3262,6 +3424,8 @@
       var w = !this.matchActive && this._victory && this.modes && this.modes.winner;
       var rimCode = this.matchActive ? c : ((w === 'red' || w === 'blue') ? R.code(w) : null);
       b.view.setRim(rimCode, 0);
+      // The 3D background's floor rim follows the board border's colour
+      if (this._envGroup && this._envGroup.userData.setRimColor) this._envGroup.userData.setRimColor(b.view._rimTarget);
     },
 
     _packWorld: function (obj3d) {
@@ -3413,6 +3577,7 @@
       this._updateTurnTint();
       this._billboardNameLabels();
       if (this._uiTick) this._uiTick(now);
+
       // Bodies load / get re-seated asynchronously: keep them in their seat's palette colour
       if (!this._bodyTintAt || now - this._bodyTintAt > 1500) { this._bodyTintAt = now; this._recolorBodies(); }
       if (this.matchActive && !this._endingMatch) {
@@ -3436,6 +3601,30 @@
         this._updateBoardLabels(now);
       }
       this._sendLocalPose();
+      this._trackPlayPose(performance.now());
+      this._tickMusicIntensity(now);
+    },
+
+    /**
+     * DYNAMIC music: one song keeps running; muffled in the menu, it opens up as a match goes on
+     * (moves played), is fully open in the endgame (a side down to 3 dots) and swells on chains.
+     */
+    _tickMusicIntensity: function (now) {
+      var SA = global.StacksAudio;
+      if (!SA || !SA.setIntensity || !SA.isDynamic || !SA.isDynamic()) return;
+      if (this._musicTickAt && now - this._musicTickAt < 100) return;
+      var dt = this._musicTickAt ? (now - this._musicTickAt) / 1000 : 0.1;
+      this._musicTickAt = now;
+      this._musicKick = Math.max(0, (this._musicKick || 0) - dt * 0.22);   // a chain swell fades over ~3 s
+      var x = 0.12;   // menu / idle / between matches: the same song, muffled and calm
+      var b = this.boards && this.boards.shared;
+      if (this.matchActive && !this._dualBotPreview && b) {
+        var moves = b.turnNo | 0;
+        x = Math.min(1, 0.22 + 0.78 * moves / 26);
+        var few = Math.min(b.state.count('blue'), b.state.count('red'));
+        if (moves >= 4 && few <= 3) x = 1;
+      }
+      SA.setIntensity(Math.max(x, this._musicKick));
     },
 
     /** match-replay.js hook: rebuild the board from recorded events (events-only replay). */
@@ -3450,7 +3639,7 @@
         return true;
       }
       if (e.type === 'move') {
-        var res = b.state.canTap(d.actor, d.i) ? b.state.apply(d.actor, d.i) : null;
+        var res = b.state.canTap(d.actor, d.i) ? b.state.apply(d.actor, d.i, { chain: d.ch || 'classic' }) : null;
         if (d.snap) b.state.load(d.snap);
         b.turn = (d.snap && d.snap.turn) || otherSide(d.actor);
         b.turnNo = d.snap ? d.snap.turnNo | 0 : b.turnNo + 1;

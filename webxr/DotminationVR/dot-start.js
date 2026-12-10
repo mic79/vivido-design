@@ -105,8 +105,9 @@
   };
 
   C._onFoot = function () {
+    // Like the flat app's handle under the board card: opens and closes the menu sheet
     var menu = menuComp();
-    if (menu && !menu.menuVisible) menu.toggleMenu();
+    if (menu) menu.requestToggleMenu();
   };
 
   // Restart (2D: Time panel → Restart): same level, or the same Random map, from the start

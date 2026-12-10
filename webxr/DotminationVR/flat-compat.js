@@ -796,8 +796,7 @@
     var seat = this.seatPose(side);
     var player = document.getElementById('player');
     if (!player || !seat) return;
-    player.setAttribute('position', seat.x + ' 0 ' + seat.z);
-    player.object3D.rotation.y = THREE.MathUtils.degToRad(seat.ry || 0);
+    this._placeAtSeat(side);   // with the spot / turn you last chose at your seat
     var rig = document.getElementById('rig');
     if (rig) { rig.setAttribute('position', '0 0 0'); rig.setAttribute('rotation', '0 0 0'); }
     var body = document.getElementById('player-body');
@@ -901,7 +900,8 @@
     // Original host sends gameState once its chain animation ends (one step per 0.1 s).
     // Timed from this move's own steps, not the render queue, so a paused headset can't stall it.
     var steps = res && res.steps ? res.steps.length : 0;
-    var delay = (steps + 1) * (board.view.speed || 100) + 30;
+    var spd = board.view.speed || 100;
+    var delay = (res && res.chain === 'ripple' ? (res.durationMs | 0) + 2 * spd : (steps + 1) * spd) + 30;
     // No local move until that gameState is out: the flat peer drops moves while it animates
     this._xHoldUntil = performance.now() + delay + 20;
     setTimeout(function () {

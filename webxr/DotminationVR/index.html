@@ -12,7 +12,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <!-- Bump this whenever shipping a visible build (also bump script ?v= below).
        Meta name kept from StacksVR so the shared modules read window.STACKS_VERSION. -->
-  <meta name="stacks-version" content="0.2.38" />
+  <meta name="stacks-version" content="0.2.39" />
   <title>DotminationVR</title>
   <!-- Installable web app; also the base of the Meta Quest store package (Bubblewrap / TWA) -->
   <link rel="manifest" href="manifest.webmanifest" />
@@ -41,26 +41,28 @@
   </script>
 
   <!-- Dotmination rules + view, AI -->
-  <script src="dot-rules.js?v=20"></script>
-  <script src="dot-board.js?v=21"></script>
+  <script src="dot-rules.js?v=21"></script>
+  <script src="dot-board.js?v=25"></script>
   <script src="dot-bot.js?v=20"></script>
   <!-- Shared with StacksVR (copied; only namespacing/labels changed) -->
     <script src="stats.js?v=20"></script>
   <script src="modes.js?v=20"></script>
   <script src="lobby.js?v=20"></script>
   <script src="match-replay.js?v=20"></script>
-  <script src="stacks-audio.js?v=20"></script>
-  <script src="game-menu.js?v=24"></script>
+  <script src="stacks-audio.js?v=27"></script>
+  <script src="game-menu.js?v=47"></script>
   <script src="mixamo-body.js?v=27"></script>
-  <script src="locomotion.js?v=21"></script>
-  <script src="hand-input.js?v=6"></script>
+  <script src="locomotion.js?v=22"></script>
+  <script src="hand-input.js?v=16"></script>
   <script src="vivido-hub.js?v=3"></script>
   <!-- Match component (StacksVR stacks-game.js structure, Dotmination gameplay) -->
-  <script src="dot-game.js?v=31"></script>
-  <script src="dot-ui.js?v=25"></script>
-  <script src="dot-player.js?v=11"></script>
-  <script src="dot-start.js?v=5"></script>
-  <script src="flat-compat.js?v=22"></script>
+  <script src="observatory-env.js?v=2"></script>
+  <script src="neon-env.js?v=18"></script>
+  <script src="dot-game.js?v=53"></script>
+  <script src="dot-ui.js?v=37"></script>
+  <script src="dot-player.js?v=13"></script>
+  <script src="dot-start.js?v=7"></script>
+  <script src="flat-compat.js?v=24"></script>
   <script src="mobile-spectator.js?v=20"></script>
 
     <style>
@@ -579,35 +581,26 @@
           raycaster="objects: .clickable; far: 10; showLine: false; enabled: false; lineColor: #ffffff; lineOpacity: 0">
           <!-- Palm / wrist menu — right hand laser selects -->
           <a-entity id="vr-menu-root" position="0.02 0.12 -0.04" rotation="-68 14 0" scale="0.62 0.62 0.62" visible="false">
-            <!-- Layered panel: glow → frame → body → header strip (taller for queue slots) -->
-            <a-plane width="0.78" height="0.72" color="#12DACE"
-              material="opacity: 0.18; transparent: true; shader: flat" position="0 -0.04 -0.004"></a-plane>
-            <a-plane width="0.74" height="0.68" color="#3b6161"
-              material="opacity: 0.98; transparent: true; shader: flat" position="0 -0.04 -0.002"></a-plane>
-            <a-plane width="0.72" height="0.66" color="#1f3636"
-              material="opacity: 0.96; transparent: true; shader: flat" position="0 -0.04 -0.001"></a-plane>
-            <a-plane width="0.72" height="0.07" color="#2F4F4F"
-              material="opacity: 0.95; transparent: true; shader: flat" position="0 0.255 0"></a-plane>
-            <a-plane width="0.20" height="0.006" color="#12DACE"
-              material="opacity: 0.95; transparent: true; shader: flat; toneMapped: false" position="0 0.22 0.001"></a-plane>
+            <!-- Rounded card background in the in-world card style (canvas, drawn by game-menu.js) -->
+            <a-entity id="menu-panel-bg" position="0 -0.04 -0.002"></a-entity>
 
             <a-text value="DOTMINATION" position="0.02 0.255 0.002" align="center" width="0.44" color="#ffffff"></a-text>
             <!-- Bot difficulty (original Normal / Harder). Lobby boardSize slot: 4 = Normal, 6 = Harder. -->
             <a-entity id="menu-board-toggle" position="-0.26 0.255 0.002">
               <a-entity geometry="primitive: box; width: 0.22; height: 0.048; depth: 0.006"
-                material="color: #2a4646; shader: flat"></a-entity>
+                material="color: #3b6161; shader: flat"></a-entity>
               <a-entity id="menu-board-slider" position="0.052 0 0.003"
                 geometry="primitive: box; width: 0.104; height: 0.040; depth: 0.008"
                 material="color: #E11168; shader: flat"></a-entity>
               <a-entity class="menu-btn clickable" data-action="board-4" id="menu-board-4" position="-0.052 0 0.005"
                 geometry="primitive: box; width: 0.104; height: 0.040; depth: 0.002"
                 material="color: #2a4646; opacity: 0.01; transparent: true; shader: flat">
-                <a-text id="menu-board-4-text" value="NORMAL" align="center" width="0.24" color="#b4c8c8" position="0 0 0.004"></a-text>
+                <a-text id="menu-board-4-text" value="NORMAL" align="center" width="0.28" color="#b4c8c8" position="0 0 0.004"></a-text>
               </a-entity>
               <a-entity class="menu-btn clickable" data-action="board-6" id="menu-board-6" position="0.052 0 0.005"
                 geometry="primitive: box; width: 0.104; height: 0.040; depth: 0.002"
                 material="color: #2a4646; opacity: 0.01; transparent: true; shader: flat">
-                <a-text id="menu-board-6-text" value="HARDER" align="center" width="0.24" color="#ffffff" position="0 0 0.004"></a-text>
+                <a-text id="menu-board-6-text" value="HARDER" align="center" width="0.28" color="#ffffff" position="0 0 0.004"></a-text>
               </a-entity>
             </a-entity>
             <a-entity class="menu-btn clickable" data-action="toggle-music" id="menu-music-toggle" position="0.22 0.255 0.002"
@@ -621,7 +614,6 @@
               material="color: #3b6161; shader: flat">
               <a-text id="menu-passthrough-text" value="PASS" align="center" width="0.28" color="#b4c8c8" position="0 0 0.006"></a-text>
             </a-entity>
-
             <a-entity position="0 0.165 0.002">
               <a-entity class="menu-btn clickable" data-action="mode-single" id="menu-single" position="-0.21 0 0"
                 geometry="primitive: box; width: 0.18; height: 0.055; depth: 0.008"
@@ -673,26 +665,21 @@
                   <a-text value=">" align="center" width="0.36" color="#ffffff" position="0 0 0.005"></a-text>
                 </a-entity>
               </a-entity>
-              <!-- Original main menu: How to Play (tutorial) · Change Colors · World Rankings · your name -->
-              <a-entity class="menu-btn clickable" data-action="how-to-play" id="menu-how-to-play" position="-0.246 -0.118 0.002"
-                geometry="primitive: box; width: 0.155; height: 0.046; depth: 0.008"
+              <!-- Main menu row: How to Play (tutorial) · Settings (colours, background) · World Rankings (also your name) -->
+              <a-entity class="menu-btn clickable" data-action="how-to-play" id="menu-how-to-play" position="-0.22 -0.118 0.002"
+                geometry="primitive: box; width: 0.2; height: 0.046; depth: 0.008"
                 material="color: #3b6161; shader: flat">
                 <a-text value="HOW TO PLAY" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
-              <a-entity class="menu-btn clickable" data-action="cycle-colors" id="menu-colors" position="-0.082 -0.118 0.002"
-                geometry="primitive: box; width: 0.155; height: 0.046; depth: 0.008"
+              <a-entity class="menu-btn clickable" data-action="settings" id="menu-settings" position="0 -0.118 0.002"
+                geometry="primitive: box; width: 0.2; height: 0.046; depth: 0.008"
                 material="color: #3b6161; shader: flat">
-                <a-text value="COLORS" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+                <a-text value="SETTINGS" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
-              <a-entity class="menu-btn clickable" data-action="world-rankings" id="menu-rankings" position="0.082 -0.118 0.002"
-                geometry="primitive: box; width: 0.155; height: 0.046; depth: 0.008"
+              <a-entity class="menu-btn clickable" data-action="world-rankings" id="menu-rankings" position="0.22 -0.118 0.002"
+                geometry="primitive: box; width: 0.2; height: 0.046; depth: 0.008"
                 material="color: #0f9b93; shader: flat">
                 <a-text value="RANKINGS" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
-              </a-entity>
-              <a-entity class="menu-btn clickable" data-action="edit-name" id="menu-name" position="0.246 -0.118 0.002"
-                geometry="primitive: box; width: 0.155; height: 0.046; depth: 0.008"
-                material="color: #3b6161; shader: flat">
-                <a-text id="menu-name-text" value="NAME" align="center" width="0.26" color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
             </a-entity>
 
@@ -778,66 +765,148 @@
             </a-entity>
 
             <a-entity id="menu-stats-section" visible="false" position="0 -0.01 0.002">
-              <a-entity position="0 0.075 0">
-                <a-entity class="menu-btn clickable" data-action="stats-sp" id="menu-stats-sp" position="-0.11 0 0"
-                  geometry="primitive: box; width: 0.18; height: 0.04; depth: 0.008"
-                  material="color: #ff4d94; shader: flat">
-                  <a-text value="vs BOT" align="center" width="0.28" color="#ffffff" position="0 0 0.006"></a-text>
-                </a-entity>
-                <a-entity class="menu-btn clickable" data-action="stats-mp" id="menu-stats-mp" position="0.11 0 0"
-                  geometry="primitive: box; width: 0.18; height: 0.04; depth: 0.008"
-                  material="color: #3b6161; shader: flat">
-                  <a-text value="PvP" align="center" width="0.28" color="#ffffff" position="0 0 0.006"></a-text>
-                </a-entity>
-              </a-entity>
-              <a-text id="menu-stats-summary" value="No matches yet" position="-0.28 0.045 0"
-                align="left" width="0.40" color="#ffffff" baseline="top"></a-text>
-              <a-text id="menu-stats-text" value="" position="-0.28 -0.04 0"
-                align="left" width="0.40" color="#b4c8c8" baseline="top"></a-text>
-              <!-- Per-match Watch replay (DodgeVR-style), one button per stats row -->
-              <a-entity id="menu-stats-replay-0" class="menu-btn clickable" data-action="stats-replay-0"
-                visible="false" position="0.22 0.005 0.004"
-                geometry="primitive: box; width: 0.14; height: 0.032; depth: 0.008"
+              <!-- Stats page: tiles, level progress, records and recent matches are drawn on one
+                   canvas (game-menu.js _drawStatsCanvas); the buttons below sit on top of it -->
+              <a-entity id="menu-stats-canvas" position="0 -0.0775 0"></a-entity>
+              <a-entity class="menu-btn clickable" data-action="stats-sp" id="menu-stats-sp" position="-0.10 0.105 0.002"
+                geometry="primitive: box; width: 0.18; height: 0.036; depth: 0.008"
                 material="color: #ff4d94; shader: flat">
-                <a-text id="menu-stats-replay-0-text" value="Watch" align="center" width="0.26"
+                <a-text value="vs BOT" align="center" width="0.28" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="stats-mp" id="menu-stats-mp" position="0.10 0.105 0.002"
+                geometry="primitive: box; width: 0.18; height: 0.036; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="PvP" align="center" width="0.28" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="stats-clear" id="menu-stats-clear" position="0.315 0.105 0.002"
+                geometry="primitive: box; width: 0.08; height: 0.03; depth: 0.008"
+                material="color: #6b2a2a; shader: flat">
+                <a-text value="CLEAR" align="center" width="0.22" color="#e8c4c4" position="0 0 0.006"></a-text>
+              </a-entity>
+              <!-- Recent matches pager (page number is drawn on the canvas between them) -->
+              <a-entity class="menu-btn clickable" data-action="stats-prev" id="menu-stats-prev" position="0.225 -0.092 0.002"
+                geometry="primitive: box; width: 0.05; height: 0.028; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="<" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="stats-next" id="menu-stats-next" position="0.345 -0.092 0.002"
+                geometry="primitive: box; width: 0.05; height: 0.028; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value=">" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity id="menu-stats-replay-0" class="menu-btn clickable" data-action="stats-replay-0"
+                visible="false" position="0.315 -0.125 0.002"
+                geometry="primitive: box; width: 0.09; height: 0.03; depth: 0.008"
+                material="color: #ff4d94; shader: flat">
+                <a-text id="menu-stats-replay-0-text" value="Watch" align="center" width="0.24"
                   color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
               <a-entity id="menu-stats-replay-1" class="menu-btn clickable" data-action="stats-replay-1"
-                visible="false" position="0.22 -0.055 0.004"
-                geometry="primitive: box; width: 0.14; height: 0.032; depth: 0.008"
+                visible="false" position="0.315 -0.167 0.002"
+                geometry="primitive: box; width: 0.09; height: 0.03; depth: 0.008"
                 material="color: #ff4d94; shader: flat">
-                <a-text id="menu-stats-replay-1-text" value="Watch" align="center" width="0.26"
+                <a-text id="menu-stats-replay-1-text" value="Watch" align="center" width="0.24"
                   color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
               <a-entity id="menu-stats-replay-2" class="menu-btn clickable" data-action="stats-replay-2"
-                visible="false" position="0.22 -0.115 0.004"
-                geometry="primitive: box; width: 0.14; height: 0.032; depth: 0.008"
+                visible="false" position="0.315 -0.209 0.002"
+                geometry="primitive: box; width: 0.09; height: 0.03; depth: 0.008"
                 material="color: #ff4d94; shader: flat">
-                <a-text id="menu-stats-replay-2-text" value="Watch" align="center" width="0.26"
+                <a-text id="menu-stats-replay-2-text" value="Watch" align="center" width="0.24"
                   color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
-              <a-entity position="0 -0.155 0">
-                <a-entity class="menu-btn clickable" data-action="stats-prev" id="menu-stats-prev" position="-0.18 0 0"
-                  geometry="primitive: box; width: 0.11; height: 0.035; depth: 0.008"
-                  material="color: #3b6161; shader: flat">
-                  <a-text value="< PREV" align="center" width="0.26" color="#ffffff" position="0 0 0.006"></a-text>
-                </a-entity>
-                <a-text id="menu-stats-page" value="" position="0 0 0" align="center" width="0.28" color="#8fa6a6"></a-text>
-                <a-entity class="menu-btn clickable" data-action="stats-next" id="menu-stats-next" position="0.18 0 0"
-                  geometry="primitive: box; width: 0.11; height: 0.035; depth: 0.008"
-                  material="color: #3b6161; shader: flat">
-                  <a-text value="NEXT >" align="center" width="0.26" color="#ffffff" position="0 0 0.006"></a-text>
-                </a-entity>
+            </a-entity>
+
+            <!-- SETTINGS page (main menu → SETTINGS): colours and background -->
+            <a-entity id="menu-settings-section" visible="false" position="0 0.02 0.002">
+              <a-text value="SETTINGS" position="-0.28 0.088 0" align="left" width="0.30" color="#12DACE"></a-text>
+              <a-text value="COLORS" position="-0.28 0.045 0" align="left" width="0.30" color="#ffffff"></a-text>
+              <a-entity class="menu-btn clickable" data-action="palette-0" id="menu-palette-0" position="0.060 0.045 0"
+                geometry="primitive: box; width: 0.066; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-circle data-swatch="#12DACE" radius="0.012" color="#12DACE" position="-0.013 0 0.006" material="shader: flat"></a-circle>
+                <a-circle data-swatch="#E11168" radius="0.012" color="#E11168" position="0.013 0 0.006" material="shader: flat"></a-circle>
               </a-entity>
-              <a-entity class="menu-btn clickable" data-action="stats-clear" id="menu-stats-clear" position="0 -0.195 0"
-                geometry="primitive: box; width: 0.20; height: 0.035; depth: 0.008"
-                material="color: #992222; shader: flat">
-                <a-text value="CLEAR TAB" align="center" width="0.30" color="#ffffff" position="0 0 0.006"></a-text>
+              <a-entity class="menu-btn clickable" data-action="palette-1" id="menu-palette-1" position="0.135 0.045 0"
+                geometry="primitive: box; width: 0.066; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-circle data-swatch="#1100FF" radius="0.012" color="#1100FF" position="-0.013 0 0.006" material="shader: flat"></a-circle>
+                <a-circle data-swatch="#FF3F00" radius="0.012" color="#FF3F00" position="0.013 0 0.006" material="shader: flat"></a-circle>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="palette-2" id="menu-palette-2" position="0.210 0.045 0"
+                geometry="primitive: box; width: 0.066; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-circle data-swatch="#FF00FF" radius="0.012" color="#FF00FF" position="-0.013 0 0.006" material="shader: flat"></a-circle>
+                <a-circle data-swatch="#0000FF" radius="0.012" color="#0000FF" position="0.013 0 0.006" material="shader: flat"></a-circle>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="palette-3" id="menu-palette-3" position="0.285 0.045 0"
+                geometry="primitive: box; width: 0.066; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-circle data-swatch="#5158af" radius="0.012" color="#5158af" position="-0.013 0 0.006" material="shader: flat"></a-circle>
+                <a-circle data-swatch="#af5160" radius="0.012" color="#af5160" position="0.013 0 0.006" material="shader: flat"></a-circle>
+              </a-entity>
+              <a-text value="BACKGROUND" position="-0.28 -0.013 0" align="left" width="0.30" color="#ffffff"></a-text>
+              <a-entity class="menu-btn clickable" data-action="bg-basic" id="menu-bg-basic" position="0.0975 -0.013 0"
+                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text id="menu-bg-basic-text" value="BASIC" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="bg-3d" id="menu-bg-3d" position="0.2475 -0.013 0"
+                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text id="menu-bg-3d-text" value="3D CITY" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-text value="Basic runs smoothest on Quest" position="-0.28 -0.032 0" align="left" width="0.235" color="#8fa6a6"></a-text>
+              <!-- CHAINS: how explosions spread. RIPPLE = ring by ring (new), CLASSIC = one dot at a time (original) -->
+              <a-text value="CHAINS" position="-0.28 -0.071 0" align="left" width="0.30" color="#ffffff"></a-text>
+              <a-entity class="menu-btn clickable" data-action="chain-ripple" id="menu-chain-ripple" position="0.0975 -0.071 0"
+                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="RIPPLE" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="chain-classic" id="menu-chain-classic" position="0.2475 -0.071 0"
+                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="CLASSIC" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <!-- SONG: the match music. DYNAMIC: chain notes in the song's key, on its beat; the song opens up as the match heats up -->
+              <a-text value="SONG" position="-0.28 -0.129 0" align="left" width="0.30" color="#ffffff"></a-text>
+              <!-- SONG picker: < name >. MIX = all songs one after another (default) -->
+              <a-entity class="menu-btn clickable" data-action="song-prev" id="menu-song-prev" position="0.0475 -0.129 0"
+                geometry="primitive: box; width: 0.041; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="<" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity id="menu-song-name" position="0.1725 -0.129 0"
+                geometry="primitive: box; width: 0.199; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text id="menu-song-label" value="MIX" align="center" width="0.27" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="song-next" id="menu-song-next" position="0.2975 -0.129 0"
+                geometry="primitive: box; width: 0.041; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value=">" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-text value="DYNAMIC" position="-0.28 -0.187 0" align="left" width="0.30" color="#ffffff"></a-text>
+              <a-entity class="menu-btn clickable" data-action="dyn-on" id="menu-dyn-on" position="0.0975 -0.187 0"
+                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="ON" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="dyn-off" id="menu-dyn-off" position="0.2475 -0.187 0"
+                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="OFF" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="settings-back" id="menu-settings-back" position="0 -0.243 0"
+                geometry="primitive: box; width: 0.2; height: 0.045; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="BACK" align="center" width="0.36" color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
             </a-entity>
 
             <!-- Primary CTA with glow rim — below queue panel -->
-            <a-plane width="0.36" height="0.085" color="#ff4d94"
+            <a-plane id="menu-start-glow" width="0.36" height="0.085" color="#ff4d94"
               material="opacity: 0.35; transparent: true; shader: flat; toneMapped: false"
               position="0 -0.22 -0.001"></a-plane>
             <a-entity class="menu-btn clickable" data-action="start-bot" id="menu-start-match" position="0 -0.22 0.002"
@@ -858,7 +927,7 @@
               material="color: #E11168; shader: flat">
               <a-text id="menu-hub-join-text" value="JOIN" align="center" width="0.26" color="#ffffff" position="0 0 0.006"></a-text>
             </a-entity>
-            <a-text value="X / wrist button close  |  right laser select" position="0 -0.29 0.002" align="center" width="0.42" color="#8fa6a6"></a-text>
+            <a-text value="Open and close: the Menu button under the board" position="0 -0.29 0.002" align="center" width="0.42" color="#8fa6a6"></a-text>
           </a-entity>
           </a-entity>
           <a-entity id="rightHand" 
@@ -891,7 +960,8 @@
 
     <!-- Audio: lobby ambient + match action + one-shot SFX (project-local) -->
     <a-entity id="sfx-bg-music" sound="src: url(audio/bg-music.mp3); autoplay: false; loop: true; volume: 0.06; positional: false"></a-entity>
-    <a-entity id="sfx-match-music" sound="src: url(audio/match-music.mp3); autoplay: false; loop: true; volume: 0; positional: false"></a-entity>
+    <!-- Match song: no src here on purpose. stacks-audio.js loads only the song chosen in SETTINGS → SONG -->
+    <a-entity id="sfx-match-music" sound="autoplay: false; loop: true; volume: 0; positional: false"></a-entity>
     <a-entity id="sfx-grab" sound="src: url(audio/click.mp3); autoplay: false; loop: false; volume: 0.35; positional: false; poolSize: 4"></a-entity>
     <a-entity id="sfx-place" sound="src: url(audio/place.mp3); autoplay: false; loop: false; volume: 0.55; positional: false; poolSize: 4"></a-entity>
     <!-- Burst/chain tones: Web Audio from audio/dotmination-clear.mp3 (the original Dotmination

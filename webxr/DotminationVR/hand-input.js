@@ -18,6 +18,9 @@
  *     move that hand to pull yourself along; with both fists, also turn by rotating your
  *     hands around each other (replaces the thumbsticks). In StacksVR the controllers' grip
  *     button does the same when it isn't turning the cup (the thumbsticks still work);
+ *   - DotminationVR (or ?handles=1): that fist only grabs on one of two grab handles beside you
+ *     — it has to close inside a handle, and nothing moves until the hand has travelled a
+ *     little — so resting or half-closed hands no longer slide you around (?handles=0: off);
  *   - a watch button on the back of the left wrist, tapped with the right index finger
  *                                  → xbuttondown on #leftHand (menu);
  *   - the menu opens as a panel in front of you (not on the wrist) and its buttons can be
@@ -64,6 +67,18 @@
   var GRAB_OFF = 0.42;
   var DRAG_INDEX_ON = 0.55;  // index curl that turns a grip into a full fist (air grab)
   var DRAG_INDEX_OFF = 0.4;
+  // Grab handles (hands-only movement): two short bars beside you, at about waist height
+  var HANDLE_SIDE = 0.42;      // left / right of the head (m)
+  var HANDLE_FWD = 0.1;        // a little in front of the head
+  var HANDLE_DROP = 0.6;       // handle centre below the eyes
+  var HANDLE_LEN = 0.26;       // bar length
+  var HANDLE_ZONE = 0.09;      // palm ↔ bar distance where a closing fist takes the handle
+  var HANDLE_HOVER_OUT = 0.12; // glow off again past this (hysteresis)
+  var HANDLE_DEADZONE = 0.015; // the held hand moves this far before you do
+  var HANDLE_YAW_FOLLOW = 1.75; // ~100°: handles turn with you only when you turn around, not to look
+  var HANDLE_Y_MIN = -0.6;     // pulling on a handle also lifts / lowers you (seated play):
+  var HANDLE_Y_MAX = 1.2;      //   #player height stays within this range (m)
+  var HANDLE_LEASH = 0.3;      // the head can move this far (lean, look) before the handles follow
   var WATCH_PRESS = 0.026; // right index tip ↔ watch button centre (m)
   var WATCH_REARM = 0.06;
   var WATCH_COOLDOWN_MS = 600;
@@ -85,8 +100,20 @@
       ctrlGrip: false,     // controller grip button held (StacksVR grip-to-move)
       drag: false,         // grabbing the air to move yourself
       anchor: null,        // world point the fist holds on to
-      cur: null
+      cur: null,
+      fistOn: false,       // full fist last frame (rising edge = a new grab)
+      handle: -1,          // grab handle this fist closed on (-1: none, so no movement)
+      hover: -1,           // handle the open hand is near (glow)
+      engaged: false       // past the handle dead zone: moving
     };
+  }
+
+  // After writing raycaster origin / direction directly: A-Frame tests hits with these, but draws
+  // its laser line along a direction it only caches on setAttribute (unitLineEndVec3). Without
+  // this the line you see points along the grip while the hit test uses the real pointer ray.
+  function syncRay(rc) {
+    if (rc.updateOriginDirection) rc.updateOriginDirection();
+    if (rc.unitLineEndVec3) rc.unitLineEndVec3.copy(rc.data.direction).normalize();
   }
 
   var api = {
@@ -128,19 +155,29 @@
   global.HandInput = api;
 
   function visibleChain(el) {
-    var node = el;
-    while (node && node.object3D) {
-      if (!node.object3D.visible) return false;
+    // Rendered 3D parents, not the DOM: the menu's 3D object lives on the board while its
+    // element stays under #leftHand (hidden when no controller is held)
+    var node = el && el.object3D;
+    while (node) {
+      if (!node.visible) return false;
       if (node.isScene) return true;
-      node = node.parentNode;
+      node = node.parent;
     }
-    return true;
+    return false;
   }
 
   // Grip-to-move with controllers: StacksVR only (grip already is an action there; in
   // DotminationVR the grip button is unused and resting on it could slide you around)
   function ctrlDragEnabled() {
     return !!document.querySelector('[stacks-game]');
+  }
+
+  // Grab handles: DotminationVR only (StacksVR keeps the free air grab); ?handles=0/1 overrides
+  function handlesEnabled() {
+    var q = params.get('handles');
+    if (q === '0') return false;
+    if (q === '1') return true;
+    return !!document.querySelector('[dot-game]');
   }
 
   // StacksVR: a grip at the cup turns the cup — that hand is not grabbing the air
@@ -256,7 +293,7 @@
       comp._handInputPatched = true;
       this.menu = comp;
       var self = this;
-      comp._attachMenuToLeftHand = function () { return self.placeMenuInFront(); };
+      // The menu places itself on the board now (game-menu.js _placeOnBoard), for hands too
     },
 
     placeMenuInFront: function () {
@@ -337,6 +374,7 @@
         this.updatePointer(side);
       }
       this.updateDrag();
+      this.updateHandles();
 
       this.updateBody();
       this.updateWatch(time);
@@ -373,7 +411,7 @@
           rc.data.origin.x = st.savedRay.origin.x; rc.data.origin.y = st.savedRay.origin.y; rc.data.origin.z = st.savedRay.origin.z;
           rc.data.direction.x = st.savedRay.direction.x; rc.data.direction.y = st.savedRay.direction.y;
           rc.data.direction.z = st.savedRay.direction.z;
-          if (rc.updateOriginDirection) rc.updateOriginDirection();
+          syncRay(rc);
         }
       }
       if (st.pointerHidden) { st.grab = false; this.updatePointer(side); }
@@ -387,6 +425,12 @@
       st.sysSelect = false;
       st.drag = false;
       st.anchor = null;
+      // Lost tracking mid-grab: let go of the handle too (else it stays pinned and lit)
+      if (this.handles) this.handles.bars.forEach(function (b) { if (b.held === side) b.held = null; });
+      st.fistOn = false;
+      st.handle = -1;
+      st.hover = -1;
+      st.engaged = false;
       if (st.btnHover) { st.btnHover.emit('mouseleave'); st.btnHover = null; }
       st.btnArmed = true;
       this.el.emit('hand-input-changed', { side: side, active: false });
@@ -396,6 +440,7 @@
       var self = this;
       SIDES.forEach(function (s) { if (api.sides[s].active) self.deactivate(s); });
       this.updateBody();
+      if (this.handles) this.handles.group.visible = false;
       if (this.watch) this.watch.visible = false;
     },
 
@@ -461,7 +506,7 @@
         _v2.set(0, 0, -1).applyQuaternion(_q1).normalize();
         rc.data.origin.x = _v1.x; rc.data.origin.y = _v1.y; rc.data.origin.z = _v1.z;
         rc.data.direction.x = _v2.x; rc.data.direction.y = _v2.y; rc.data.direction.z = _v2.z;
-        if (rc.updateOriginDirection) rc.updateOriginDirection();
+        syncRay(rc);
       }
 
       // Gestures
@@ -516,6 +561,7 @@
       var player = document.getElementById('player');
       if (!player || !player.object3D || player.object3D.parent !== this.el.object3D) return;
       var dragging = [];
+      var useHandles = handlesEnabled();
       for (var k = 0; k < SIDES.length; k++) {
         var side = SIDES[k];
         var st = api.sides[side];
@@ -523,8 +569,21 @@
         var p = null;
         if (st.active) {
           // Hands: a full fist (index curled too) that isn't holding the cup
-          var wantHand = st.tracked && st.grab && !gripTaken(hand) &&
-            st.curls.index > (st.drag ? DRAG_INDEX_OFF : DRAG_INDEX_ON);
+          var fist = st.tracked && st.grab && !gripTaken(hand) &&
+            st.curls.index > (st.drag || st.fistOn ? DRAG_INDEX_OFF : DRAG_INDEX_ON);
+          var wantHand = fist;
+          if (useHandles) {
+            // Only a fist that closes on a handle moves you; it keeps hold until the hand opens
+            if (fist && !st.fistOn) {
+              st.handle = this.handleAt(side, HANDLE_ZONE);
+              st.engaged = false;
+              if (st.handle >= 0) this.handleGrabbed(side, st.handle);
+            }
+            if (!fist && st.handle >= 0) this.handleReleased(side, st.handle);
+            if (!fist) st.handle = -1;
+            wantHand = fist && st.handle >= 0;
+          }
+          st.fistOn = fist;
           if (wantHand) p = api.jointWorld(side, 'wrist', new THREE.Vector3());
         } else if (st.ctrlGrip && hand && hand.object3D && ctrlDragEnabled() && !gripTaken(hand) &&
           (this.el.is('vr-mode') || this.el.is('ar-mode'))) {
@@ -533,16 +592,34 @@
           p = hand.object3D.getWorldPosition(new THREE.Vector3());
         }
         if (p) {
-          if (!st.drag) { st.drag = true; st.anchor = p.clone(); }
+          if (!st.drag) { st.drag = true; st.anchor = p.clone(); st.engaged = !(st.active && useHandles); }
           st.cur = p;
+          if (!st.engaged) {
+            // Dead zone: a twitch of the held hand doesn't move you. Once past it, the anchor
+            // follows by the dead zone so the pull starts smoothly instead of jumping.
+            var dx = p.x - st.anchor.x, dy = p.y - st.anchor.y, dz = p.z - st.anchor.z;
+            var dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dl < HANDLE_DEADZONE) continue;
+            st.anchor.x += dx / dl * HANDLE_DEADZONE;
+            st.anchor.y += dy / dl * HANDLE_DEADZONE;
+            st.anchor.z += dz / dl * HANDLE_DEADZONE;
+            st.engaged = true;
+          }
           dragging.push(st);
         } else if (st.drag) {
           st.drag = false;
           st.anchor = null;
+          st.engaged = false;
         }
       }
       if (!dragging.length) return;
       var po = player.object3D;
+      // Handles: pulling down lifts you, pushing up lowers you (the fist stays on the bar)
+      if (useHandles && dragging[0].handle >= 0) {
+        var vy = 0;
+        for (var n = 0; n < dragging.length; n++) vy += dragging[n].anchor.y - dragging[n].cur.y;
+        po.position.y = Math.min(HANDLE_Y_MAX, Math.max(HANDLE_Y_MIN, po.position.y + vy / dragging.length));
+      }
       if (dragging.length === 1) {
         var d = dragging[0];
         po.position.x += d.anchor.x - d.cur.x;
@@ -564,6 +641,126 @@
         po.rotation.y += dyaw;
       }
       po.updateMatrixWorld(true);
+    },
+
+    // ── Grab handles (hands-only movement in DotminationVR) ───────────────────
+    // Two short glowing bars beside you. They follow your head's position and turn with you
+    // once you've turned well away (not with every glance). A held handle stays put in the
+    // world under your fist while you pull yourself along it, then glides back to your side.
+    ensureHandles: function () {
+      if (this.handles) return this.handles;
+      var group = new THREE.Group();
+      group.name = 'hand-grab-handles';
+      var bars = [];
+      for (var i = 0; i < 2; i++) {
+        var g = new THREE.Group();
+        var core = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, HANDLE_LEN, 12),
+          new THREE.MeshBasicMaterial({ color: 0x12dace, transparent: true, opacity: 0.55, toneMapped: false }));
+        var glow = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, HANDLE_LEN + 0.02, 16, 1, true),
+          new THREE.MeshBasicMaterial({ color: 0x12dace, transparent: true, opacity: 0.08, depthWrite: false,
+            blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false }));
+        var capGeo = new THREE.SphereGeometry(0.018, 12, 8);
+        var capA = new THREE.Mesh(capGeo, core.material), capB = new THREE.Mesh(capGeo, core.material);
+        capA.position.y = HANDLE_LEN / 2; capB.position.y = -HANDLE_LEN / 2;
+        g.add(core, glow, capA, capB);
+        group.add(g);
+        bars.push({ g: g, core: core, glow: glow, held: null, placed: false, level: -1 });
+      }
+      group.visible = false;
+      this.el.object3D.add(group);
+      this.handles = { group: group, bars: bars, yaw: null };
+      return this.handles;
+    },
+
+    // Index of the handle whose bar is within `zone` of this hand's palm, or -1
+    handleAt: function (side, zone) {
+      var h = this.handles;
+      if (!h || !h.group.visible) return -1;
+      var wrist = api.jointWorld(side, 'wrist', _v1);
+      var knuckle = api.jointWorld(side, 'middle-finger-phalanx-proximal', _v2);
+      if (!wrist || !knuckle) return -1;
+      var palm = _v3.addVectors(wrist, knuckle).multiplyScalar(0.5);
+      var best = -1, bestD = zone;
+      for (var i = 0; i < h.bars.length; i++) {
+        var c = h.bars[i].g.position;
+        // Distance to the vertical bar segment
+        var dy = Math.max(-HANDLE_LEN / 2, Math.min(HANDLE_LEN / 2, palm.y - c.y));
+        var d = Math.sqrt((palm.x - c.x) * (palm.x - c.x) + (palm.z - c.z) * (palm.z - c.z) +
+          (palm.y - c.y - dy) * (palm.y - c.y - dy));
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return best;
+    },
+
+    handleGrabbed: function (side, i) {
+      if (this.handles) this.handles.bars[i].held = side;
+      if (global.StacksAudio && typeof global.StacksAudio.sfx === 'function') global.StacksAudio.sfx('click', { volume: 0.35 });
+    },
+
+    handleReleased: function (side, i) {
+      var b = this.handles && this.handles.bars[i];
+      if (b && b.held === side) b.held = null;
+    },
+
+    updateHandles: function () {
+      var on = handlesEnabled() && api.anyHand() && !global.isMobileSpectator;
+      if (!on) { if (this.handles) this.handles.group.visible = false; return; }
+      var h = this.ensureHandles();
+      var cam = this.el.camera;
+      if (!cam) return;
+      h.group.visible = true;
+      // Everything in #player space: pulling yourself along (moves #player) carries the handles,
+      // while looking around or leaning toward one doesn't move them (body point on a leash).
+      var player = document.getElementById('player');
+      var po = player && player.object3D;
+      if (!po) return;
+      po.updateMatrixWorld(true);
+      var head = po.worldToLocal(cam.getWorldPosition(new THREE.Vector3()));
+      var fwd = cam.getWorldDirection(new THREE.Vector3())
+        .applyQuaternion(po.getWorldQuaternion(_q1).invert());
+      fwd.y = 0;
+      var yaw = fwd.lengthSq() > 1e-6 ? Math.atan2(fwd.x, fwd.z) : (h.yaw || 0);
+      if (!h.body) h.body = { x: head.x, y: head.y, z: head.z };
+      var bdx = head.x - h.body.x, bdz = head.z - h.body.z, bd = Math.sqrt(bdx * bdx + bdz * bdz);
+      if (bd > HANDLE_LEASH) { h.body.x += bdx * (bd - HANDLE_LEASH) / bd; h.body.z += bdz * (bd - HANDLE_LEASH) / bd; }
+      // Height from your standing eye height: rises quickly, drops slowly (looking down / ducking)
+      h.body.y += (head.y - h.body.y) * (head.y > h.body.y ? 0.1 : 0.005);
+      if (h.yaw == null) h.yaw = yaw;
+      var dyaw = yaw - h.yaw;
+      while (dyaw > Math.PI) dyaw -= 2 * Math.PI;
+      while (dyaw < -Math.PI) dyaw += 2 * Math.PI;
+      if (Math.abs(dyaw) > HANDLE_YAW_FOLLOW) h.turning = true;
+      if (h.turning) { h.yaw += dyaw * 0.12; if (Math.abs(dyaw) < 0.05) h.turning = false; }
+      var fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);       // forward
+      var rx = -fz, rz = fx;                               // right
+      var y = Math.max(0.7, h.body.y - HANDLE_DROP);
+      for (var i = 0; i < h.bars.length; i++) {
+        var b = h.bars[i], s = i === 0 ? -1 : 1;
+        if (b.held) continue;                              // stays under the fist
+        _v2.set(h.body.x + rx * HANDLE_SIDE * s + fx * HANDLE_FWD, y, h.body.z + rz * HANDLE_SIDE * s + fz * HANDLE_FWD);
+        po.localToWorld(_v2);
+        var p = b.g.position;
+        if (!b.placed || p.distanceToSquared(_v2) > 1) { p.copy(_v2); b.placed = true; }
+        else p.lerp(_v2, 0.25);
+      }
+      // Glow: idle · a hand near it · held
+      var near = [-1, -1];
+      for (var k = 0; k < SIDES.length; k++) {
+        var st = api.sides[SIDES[k]];
+        if (!st.active || !st.tracked) { st.hover = -1; continue; }
+        var at = this.handleAt(SIDES[k], st.hover >= 0 ? HANDLE_HOVER_OUT : HANDLE_ZONE);
+        st.hover = at;
+        if (at >= 0) near[at] = 1;
+      }
+      for (var j = 0; j < h.bars.length; j++) {
+        var bar = h.bars[j], lvl = bar.held ? 2 : near[j] > 0 ? 1 : 0;
+        if (lvl === bar.level) continue;
+        bar.level = lvl;
+        bar.core.material.color.setHex(lvl === 2 ? 0xe11168 : 0x12dace);
+        bar.glow.material.color.setHex(lvl === 2 ? 0xe11168 : 0x12dace);
+        bar.core.material.opacity = lvl === 0 ? 0.55 : 1;
+        bar.glow.material.opacity = lvl === 0 ? 0.08 : lvl === 1 ? 0.3 : 0.45;
+      }
     },
 
     // Your own avatar model is hidden while you play with hands (other players still see you).

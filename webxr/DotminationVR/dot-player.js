@@ -71,7 +71,8 @@
       msg: ''
     };
     if (this._rkCard) this._uiHide(this._rkCard);
-    this._uiShow(this._nameCard, this._uiFrontPos(0.03));
+    this._plCoverEnd();
+    this._uiSheetPlace(this._nameCard);
   };
 
   C._nameClose = function (saved) {
@@ -80,6 +81,7 @@
     this._nameState = null;
     store(ASKED_KEY, '1');
     if (st && st.after) st.after(saved);
+    this._plRestoreEnd();
   };
 
   C._drawNameCard = function (ctx, card) {
@@ -212,8 +214,27 @@
     if (level > 0) { this._rk.view = 'level'; this._rk.level = Math.min(LEVELS, level | 0); }
     else this._rk.view = 'list';
     if (this._nameCard) this._uiHide(this._nameCard);
-    this._uiShow(this._rkCard, this._uiFrontPos(0.08));
+    this._plCoverEnd();
+    this._uiSheetPlace(this._rkCard);
     this._rkLoad();
+  };
+
+  // After a match the end card stays up in the same spot in front of the board (same plane):
+  // with both visible the laser hit whichever won a float tie each frame (hover flicker, repeated
+  // haptics, presses landing on the end card). Put it away while a player card is open, then
+  // bring it back as it was.
+  C._plCoverEnd = function () {
+    var e = this._endCard;
+    if (e && e.group.visible) { this._uiHide(e); this._plEndCovered = true; }
+  };
+  C._plRestoreEnd = function () {
+    if (!this._plEndCovered) return;
+    if ((this._rkCard && this._rkCard.group.visible) || (this._nameCard && this._nameCard.group.visible)) return;
+    this._plEndCovered = false;
+    var e = this._endCard;
+    if (!e || !this._endInfo || this.matchActive || this.matchState !== 'WAITING') return;
+    this._uiShow(e, this._uiFrontPos(0.04));
+    e.shownAt = performance.now() - 5000;   // already settled: no second entrance pop
   };
 
   C._rkLoad = function () {
@@ -406,6 +427,7 @@
   C._rkPlay = function (n) {
     if (global.isMultiplayer || !this._rkUnlocked(n)) return;
     this._uiHide(this._rkCard);
+    this._plEndCovered = false;   // a new match replaces the old end card
     var menu = document.querySelector('[vr-menu]');
     menu = menu && menu.components && menu.components['vr-menu'];
     if (menu && menu.menuVisible) menu.toggleMenu();
@@ -419,7 +441,7 @@
   C._onRkCard = function (id) {
     var rk = this._rk;
     if (!rk) return;
-    if (id === 'close') { this._uiHide(this._rkCard); return; }
+    if (id === 'close') { this._uiHide(this._rkCard); this._plRestoreEnd(); return; }
     if (id.indexOf('play:') === 0) { this._rkPlay(parseInt(id.slice(5), 10)); return; }
     if (id.indexOf('lv:') === 0) { rk.view = 'level'; rk.level = parseInt(id.slice(3), 10); this._rkLoad(); return; }
     if (id === 'back') { rk.view = 'list'; this._rkLoad(); return; }

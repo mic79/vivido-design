@@ -204,16 +204,22 @@
     this._uiPoke = { leftHand: { armed: true }, rightHand: { armed: true } };
     var self = this;
     // Brand font (original Roboto Condensed): redraw everything once it has loaded
+    // (fonts.load resolves empty when the Google Fonts stylesheet hasn't arrived yet, so also
+    // redraw whenever the browser finishes loading a font: otherwise the first redraw, e.g. on
+    // hover, switched fonts and the Menu pill visibly shifted)
     if (document.fonts && document.fonts.load) {
-      Promise.all([
-        document.fonts.load('700 40px "Roboto Condensed"'),
-        document.fonts.load('400 40px "Roboto Condensed"')
-      ]).then(function () {
+      var redrawAll = function () {
         self._uiCards.forEach(function (c) { c.dirty = true; });
         var b = self.boards && self.boards.shared;
         if (b && b.label) b.label.last = '';
         if (self._stationCards) for (var k in self._stationCards) self._stationCards[k].last = '';
-      }).catch(function () {});
+      };
+      if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', redrawAll);
+      if (document.fonts.ready) document.fonts.ready.then(redrawAll).catch(function () {});
+      Promise.all([
+        document.fonts.load('700 40px "Roboto Condensed"'),
+        document.fonts.load('400 40px "Roboto Condensed"')
+      ]).then(redrawAll).catch(function () {});
     }
     this._welcomeCard = this._uiCard('welcome', 0.56, 0.36, this._drawWelcome.bind(this), this._onWelcome.bind(this));
     this._tutCard = this._uiCard('tutorial', 0.34, 0.5, this._drawTutorialCard.bind(this), this._onTutorial.bind(this));
@@ -230,6 +236,7 @@
     sceneEl.addEventListener('exit-vr', function () {
       if (self._nameCard && self._nameState) { self._uiHide(self._nameCard); self._nameState = null; }
       if (self._welcomeCard) self._uiHide(self._welcomeCard);
+      if (self._plRestoreEnd) self._plRestoreEnd();
     });
   };
 
@@ -320,6 +327,11 @@
   };
 
   // ── Picking (laser / mouse / poke) ─────────────────────────────────────────
+  // Overlapping cards (within 1 mm): the one shown last is on top, never a float coin-toss
+  function nearer(dist, card, best) {
+    if (Math.abs(dist - best.dist) < 0.001) return card.shownAt > best.card.shownAt;
+    return dist < best.dist;
+  }
   C._uiPickRay = function (origin, dir) {
     if (!this._uiCards) return null;
     var best = null;
@@ -336,7 +348,7 @@
         var b = c.buttons[k];
         if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) { btn = b; break; }
       }
-      if (!best || h.distance < best.dist) best = { card: c, btn: btn, dist: h.distance, point: h.point };
+      if (!best || nearer(h.distance, c, best)) best = { card: c, btn: btn, dist: h.distance, point: h.point };
     }
     return best;
   };
@@ -357,7 +369,7 @@
       for (var k = 0; k < c.buttons.length; k++) {
         var b = c.buttons[k];
         if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
-          if (!best || dist < best.dist) best = { card: c, btn: b, dist: dist };
+          if (!best || nearer(dist, c, best)) best = { card: c, btn: b, dist: dist };
         }
       }
     }
@@ -417,8 +429,10 @@
       ['leftHand', 'rightHand'].forEach(function (id) {
         var hand = document.getElementById(id);
         var rc = hand && hand.components && hand.components.raycaster;
-        if (rc && rc.data && rc.data.enabled && rc.data.showLine) return; // menu laser owns this hand
+        // Menu laser owns this hand: only the Menu pill under the board (to close it) stays live
+        var menuLaser = !!(rc && rc.data && rc.data.enabled && rc.data.showLine);
         var p = hand && self._uiPickHand(hand);
+        if (menuLaser && p && p.card !== self._foot) p = null;
         self._uiHits = self._uiHits || {};
         self._uiHits[id] = p;
         if (p && p.btn) hovers[p.card.id] = p.btn.id;
@@ -432,6 +446,7 @@
         // Finger poke with the index fingertip (not the controller/laser origin)
         var tipPos = hand && self._fingerTip(hand);
         var pk = tipPos && self._uiPokeAt(tipPos);
+        if (menuLaser && pk && pk.card !== self._foot) pk = null;
         var st = self._uiPoke[id];
         if (!pk || pk.dist > POKE_UI * 2.5) st.armed = true;
         if (pk && pk.btn && st.armed && pk.dist < POKE_UI) { st.armed = false; self._uiPress(pk, hand); }
@@ -440,18 +455,21 @@
       var pm = this._uiPickMouse(this._mouseEvt);
       if (pm && pm.btn) hovers[pm.card.id] = pm.btn.id;
     }
+    this._uiSheetDim();
     for (var i = 0; i < this._uiCards.length; i++) {
       var c = this._uiCards[i];
       if (!c.group.visible) continue;
       var hv = hovers[c.id] || null;
       if (hv !== c.hover) { c.hover = hv; c.dirty = true; }
       // Face the viewer (yaw only), like the name labels; fixed cards stay parallel to the board
+      // Angled towards the seat on the card's side (where your head is when seated), so it keeps
+      // that angle but doesn't turn with the headset
       if (c.fixedYaw != null) c.group.rotation.set(0, c.fixedYaw, 0);
-      else c.group.rotation.set(0, Math.atan2(camPos.x - c.group.position.x, camPos.z - c.group.position.z), 0);
+      else c.group.rotation.set(0, this._seatYaw(c.group.position), 0);
       // Original end-card entrance: scale 0 → 1, elastic.out(1, 0.3) over ~2 s
       var age = (now - c.shownAt) / 1000;
       var sc = c.round ? elasticOut(Math.min(1, age / 1.6)) : Math.min(1, 0.85 + age * 2.5);
-      c.group.scale.setScalar(Math.max(0.001, sc));
+      c.group.scale.setScalar(Math.max(0.001, sc) * (c.sheetScale || 1));
       if (c.id === 'tutorial' && this._tutorial && this._tutorial.flashUntil > now) c.dirty = true;
       if (c.dirty) this._uiRedraw(c);
     }
@@ -462,12 +480,71 @@
     }
   };
 
+  // Yaw that turns something at `pos` towards the seat on its side of the board
+  C._seatYaw = function (pos) {
+    var bz = this.boards.shared.view.root.position.z;
+    var seats = this._layout && this._layout.seats;
+    var seat = seats && (pos.z >= bz ? seats.blue : seats.red);
+    if (!seat) return pos.z >= bz ? 0 : Math.PI;
+    return Math.atan2(seat.x - pos.x, seat.z - pos.z);
+  };
+
   function elasticOut(t) {
     if (t <= 0) return 0;
     if (t >= 1) return 1;
     var p = 0.3;
     return Math.pow(2, -10 * t) * Math.sin((t - p / 4) * (2 * Math.PI) / p) + 1;
   }
+
+  // Sheet cards (World Rankings, Set Name) sit exactly like the menu sheet (game-menu.js): on the
+  // playfield, parallel to it, as wide as the board seen from your seat, bottom on the board's
+  // bottom edge, with the board dimmed behind. They don't turn with your head.
+  var SHEET_GAP = 0.15;
+  C._uiSheetPlace = function (card) {
+    var v = this.boards.shared.view;
+    v.root.updateWorldMatrix(true, false);
+    var bp = v.root.getWorldPosition(new THREE.Vector3());
+    var n = new THREE.Vector3(0, 0, 1).applyQuaternion(v.root.getWorldQuaternion(new THREE.Quaternion()));
+    var cam = this.el.sceneEl && this.el.sceneEl.camera;
+    var cp = cam ? cam.getWorldPosition(new THREE.Vector3()) : bp.clone().add(n);
+    var toCam = cp.clone().sub(bp);
+    var side = toCam.dot(n) >= 0 ? 1 : -1;
+    var d = Math.abs(toCam.dot(n));
+    var k = d > SHEET_GAP + 0.1 ? Math.max(0.55, (d - SHEET_GAP) / d) : 1;
+    var s = v.width / (card.w - 2 * 24 / PX_PER_M) * k;   // the panel (inside its 24 px shadow margin) is board-wide
+    var bottom = bp.y - v.height / 2;
+    card.sheet = true;
+    card.sheetScale = s;
+    card.fixedYaw = side > 0 ? 0 : Math.PI;
+    card.group.position.copy(bp).addScaledVector(n, side * SHEET_GAP);
+    card.group.position.y = cp.y + (bottom + 0.02 - cp.y) * k + card.h * s / 2;
+    this._uiShow(card, null);
+  };
+
+  // Board dimmer while a sheet card is open (lies on the board, like the menu's)
+  C._uiSheetDim = function () {
+    var open = null;
+    for (var i = 0; i < this._uiCards.length; i++) {
+      var c = this._uiCards[i];
+      if (c.sheet && c.group.visible) { open = c; break; }
+    }
+    if (!open) { if (this._sheetDim) this._sheetDim.visible = false; return; }
+    var v = this.boards.shared.view, p = v.root.position;
+    if (!this._sheetDim) {
+      this._sheetDim = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+        color: 0x0b1a1a, transparent: true, opacity: 0.62, depthWrite: false, toneMapped: false
+      }));
+      this._sheetDim.renderOrder = 29;   // after the board (≤ 4), before the cards (30)
+      this._sceneRoot.add(this._sheetDim);
+    }
+    var side = open.fixedYaw === Math.PI ? -1 : 1;
+    // In front of the tallest dot stack (they stand out towards you), or the dots poke through
+    var lift = ((global.DotBoard && global.DotBoard.STACK_DEPTH) || 0.055) + 0.012;
+    this._sheetDim.position.set(p.x, p.y, p.z + side * lift);
+    this._sheetDim.rotation.set(0, open.fixedYaw || 0, 0);
+    this._sheetDim.scale.set(v.width + 0.02, v.height + 0.02, 1);
+    this._sheetDim.visible = true;
+  };
 
   // Where cards go: in front of the board on the viewer's side (end / welcome), or beside it
   C._uiFrontPos = function (yOff) {
@@ -545,6 +622,8 @@
 
   C.startTutorial = function () {
     if (global.isMultiplayer) return false; // solo only (as in the app)
+    if (!this._uiReady) this._uiInit();      // cards are made on the first UI tick
+    if (!this._tutCard) return false;
     if (this._dualIdleTimer) { clearTimeout(this._dualIdleTimer); this._dualIdleTimer = null; }
     this._clearVictory();
     this._clearMatchBanner();

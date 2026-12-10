@@ -56,13 +56,45 @@
   }
 
   function isEffectivelyVisible(el) {
-    var node = el;
-    while (node && node !== node.sceneEl) {
-      if (node.object3D && !node.object3D.visible) return false;
-      node = node.parentNode;
-        }
-        return true;
+    // Walk the rendered 3D parents, not the DOM: with hands the menu's 3D object is moved in
+    // front of you while its element stays under #leftHand (hidden when no controller is held).
+    var node = el && el.object3D;
+    if (!node) return false;
+    while (node) {
+      if (!node.visible) return false;
+      if (node.isScene) return true;
+      node = node.parent;
+    }
+    return false;
   }
+
+  // three.js raycasts hit invisible meshes too, and the menu stacks its pages in one place:
+  // without this the laser, hover and click often land on a button of a hidden page.
+  function ignoreHiddenHits(handEl) {
+    var rc = handEl && handEl.components && handEl.components.raycaster;
+    var ray = rc && rc.raycaster;
+    if (!ray || ray._ignoresHidden) return;
+    ray._ignoresHidden = true;
+    var orig = ray.intersectObjects;
+    ray.intersectObjects = function (objects, recursive, target) {
+      target = target || [];
+      var start = target.length;
+      orig.call(this, objects, recursive, target);
+      var w = start;
+      for (var i = start; i < target.length; i++) {
+        var o = target[i].object, shown = true;
+        while (o) { if (!o.visible) { shown = false; break; } if (o.isScene) break; o = o.parent; }
+        if (shown) target[w++] = target[i];
+      }
+      target.length = w;
+      return target;
+    };
+  }
+
+  var SHEET_GAP = 0.15; // menu sheet in front of the board (the end / rankings cards sit at 0.13)
+  var SHEET_RO = 32;
+  var SHEET_SLIDE = 0.06;
+  var SHEET_W = 0.82;     // sheet background width in menu units: covers the header row (±0.38) // opening: slides up this far (m)    // after the board (≤ 4), its cards (30) and the lasers' board pass
 
   function getHandGamepad(handEl) {
     if (!handEl || !handEl.components) return null;
@@ -389,10 +421,16 @@
           if (!hand) return;
           hand.addEventListener('controllerconnected', function () {
             if (!self.menuVisible) self.setRaycasters(false);
-            else self.setRaycasters(true); // right-only when open
+            else self.setRaycasters(true);
           });
         }
         guardLasers(leftHand);
+        if (!self._handSwitchBound) {
+          self._handSwitchBound = true;
+          self.el.sceneEl.addEventListener('hand-input-changed', function () {
+            if (self.menuVisible) self.setRaycasters(true);
+          });
+        }
         guardLasers(rightHand);
         if (!leftHand || !rightHand) setTimeout(attachX, 400);
       }, 100);
@@ -440,21 +478,53 @@
       } else {
         // Fallback hover sync from hand raycasters (in case mouseenter misses)
         this._syncRayHover();
+        this._tickSheet();
       }
     },
 
+    // Sheet slides up from the board's bottom edge (flat app's menu sheet), ~0.2 s
+    _tickSheet: function () {
+      var root = document.getElementById('vr-menu-root');
+      if (!root || !root.object3D || this._sheetY == null) return;
+      if (this._sheetAt) {
+        var t = Math.min(1, (performance.now() - this._sheetAt) / 200);
+        var e = 1 - Math.pow(1 - t, 3);
+        root.object3D.position.y = this._sheetY - SHEET_SLIDE * (1 - e);
+        if (t >= 1) this._sheetAt = 0;
+      }
+      // New text meshes (fonts, page switches) get drawn on top of the board too
+      this._sheetTick = (this._sheetTick || 0) + 1;
+      if (this._sheetTick % 30 === 0) this._ensureSheetLayers();
+    },
+
     _syncRayHover: function () {
-      var hit = null;
-      var hitHand = this.rightHand || document.getElementById('rightHand');
-      var hand = hitHand;
-      var rc = hand && hand.components && hand.components.raycaster;
-      if (rc && rc.intersectedEls && rc.intersectedEls.length) {
+      var hit = null, hitHand = null;
+      // A fingertip near a button (hands-only poke) wins over the lasers: without this the
+      // laser check cleared the poke hover on the next frame (one-frame blink).
+      var HI = window.HandInput;
+      if (HI && HI.sides) {
+        ['right', 'left'].forEach(function (s) {
+          var bh = HI.sides[s] && HI.sides[s].btnHover;
+          if (!hit && bh && isEffectivelyVisible(bh)) {
+            hit = bh;
+            hitHand = document.getElementById(s === 'left' ? 'leftHand' : 'rightHand');
+          }
+        });
+      }
+      // Right laser first; the left one too when it points at the menu (hands-only)
+      var hands = [this.rightHand || document.getElementById('rightHand')];
+      hands.push(this.leftHand || document.getElementById('leftHand'));
+      for (var hI = 0; hI < hands.length && !hit; hI++) {
+        var hand = hands[hI];
+        var rc = hand && hand.components && hand.components.raycaster;
+        if (!rc || !rc.data || !rc.data.enabled || !rc.intersectedEls) continue;
         for (var j = 0; j < rc.intersectedEls.length; j++) {
           var el = rc.intersectedEls[j];
           if (el && el.classList && el.classList.contains('menu-btn') &&
               isEffectivelyVisible(el)) {
             hit = el;
-          break;
+            hitHand = hand;
+            break;
           }
         }
       }
@@ -489,15 +559,96 @@
       });
     },
 
-    /** Keep the panel parented to the left controller (palm-facing). */
-    _attachMenuToLeftHand: function () {
+    /** The menu is a sheet on the playfield (like the flat app's menu inside the board card),
+     *  not a panel on the hand or wherever you look: same place every time, facing your side. */
+    _attachMenuToLeftHand: function () { this._placeOnBoard(); },
+
+    _placeOnBoard: function () {
       var root = document.getElementById('vr-menu-root');
-      var left = this.leftHand || document.getElementById('leftHand') || this._leftHandEl;
-      if (!root || !left) return;
-      if (root.parentNode !== left) left.appendChild(root);
-      root.setAttribute('position', '0.02 0.12 -0.04');
-      root.setAttribute('rotation', '-68 14 0');
-      root.setAttribute('scale', '0.62 0.62 0.62');
+      var gm = document.querySelector('[dot-game]');
+      var comp = gm && gm.components && gm.components['dot-game'];
+      var board = comp && comp.boards && comp.boards.shared;
+      var scene = this.el.sceneEl && this.el.sceneEl.object3D;
+      if (!root || !root.object3D || !board || !board.view || !scene) return;
+      var o = root.object3D, v = board.view;
+      // Move only the 3D object (moving the element re-initialises every component of the menu)
+      if (o.parent !== scene) scene.add(o);
+      v.root.updateWorldMatrix(true, false);
+      var bp = v.root.getWorldPosition(new THREE.Vector3());
+      var bq = v.root.getWorldQuaternion(new THREE.Quaternion());
+      var n = new THREE.Vector3(0, 0, 1).applyQuaternion(bq);
+      var cam = this.el.sceneEl.camera;
+      var cp = cam ? cam.getWorldPosition(new THREE.Vector3()) : bp.clone().add(n);
+      var toCam = cp.clone().sub(bp);
+      var side = toCam.dot(n) >= 0 ? 1 : -1;
+      // Seen from your seat the sheet looks exactly board-wide with its bottom on the board's
+      // bottom edge (it hangs SHEET_GAP in front, so it's drawn a little smaller: k), leaving the
+      // score row at the top of the board in view. Panel spans y -0.38 … 0.30 in menu units.
+      var d = Math.abs(toCam.dot(n));
+      var k = d > SHEET_GAP + 0.1 ? Math.max(0.55, (d - SHEET_GAP) / d) : 1;
+      var s = Math.min(0.9, v.width / SHEET_W) * k;   // sheet exactly as wide as the board
+      var bottom = bp.y - v.height / 2;
+      o.position.copy(bp).addScaledVector(n, side * SHEET_GAP);
+      o.position.y = cp.y + (bottom + 0.02 - cp.y) * k + 0.38 * s;
+      o.quaternion.copy(bq);
+      if (side < 0) o.rotateY(Math.PI);
+      o.scale.setScalar(s);
+      this._sheetY = o.position.y;
+      this._sheetScale = s;
+      this._ensureSheetLayers(v, bp);
+    },
+
+    /** Rounded card background (in-world card style) and a dimmer over the board behind it. */
+    _ensureSheetLayers: function (v, bp) {
+      var root = document.getElementById('vr-menu-root');
+      var o = root.object3D, s = this._sheetScale || 1;
+      if (!this._sheetBg) {
+        var bgEl = document.getElementById('menu-panel-bg');
+        var W = SHEET_W, H = 0.68, PX = 1000;
+        var cv = document.createElement('canvas');
+        cv.width = Math.round(W * PX); cv.height = Math.round(H * PX);
+        var ctx = cv.getContext('2d'), m = 22, r = 36;
+        function rr(x, y, w, h, rad) {
+          ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.arcTo(x + w, y, x + w, y + h, rad);
+          ctx.arcTo(x + w, y + h, x, y + h, rad); ctx.arcTo(x, y + h, x, y, rad); ctx.arcTo(x, y, x + w, y, rad); ctx.closePath();
+        }
+        for (var i = 3; i >= 1; i--) {   // soft shadow (same as the in-world cards)
+          var e = 16 * i / 3;
+          ctx.globalAlpha = 0.18; ctx.fillStyle = '#000000';
+          rr(m - e, m - e, cv.width - 2 * m + 2 * e, cv.height - 2 * m + 2 * e, r + e); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(47,79,79,0.97)';
+        rr(m, m, cv.width - 2 * m, cv.height - 2 * m, r); ctx.fill();
+        // header divider
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(m + 30, Math.round((0.30 - 0.215) * PX), cv.width - 2 * m - 60, 3);
+        var tex = new THREE.CanvasTexture(cv);
+        if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+        var bg = new THREE.Mesh(new THREE.PlaneGeometry(W + 2 * m / PX, H + 2 * m / PX),
+          new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+        bg.renderOrder = SHEET_RO;
+        (bgEl ? bgEl.object3D : o).add(bg);
+        this._sheetBg = bg;
+        var dim = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+          color: 0x0b1a1a, transparent: true, opacity: 0.62, depthWrite: false, toneMapped: false
+        }));
+        dim.renderOrder = SHEET_RO - 1;
+        o.add(dim);
+        this._sheetDim = dim;
+      }
+      // Dimmer lies on the board itself (in menu units), so it covers exactly the board
+      if (v && bp) {
+        this._sheetDim.scale.set((v.width + 0.02) / s, (v.height + 0.02) / s, 1);
+        // In front of the tallest dot stack (they stand out towards you), or the dots poke through
+        var lift = ((window.DotBoard && window.DotBoard.STACK_DEPTH) || 0.055) + 0.012;
+        this._sheetDim.position.set(0, (bp.y - this._sheetY) / s, -(SHEET_GAP - lift) / s);
+      }
+      // Draw the sheet after the board and its cards: everything in it gets a higher renderOrder
+      o.traverse(function (c) {
+        if (c === this._sheetDim || c === this._sheetBg) return;
+        if (c.isMesh || c.isLine) c.renderOrder = SHEET_RO + 1;
+      }.bind(this));
     },
 
     requestToggleMenu: function () {
@@ -642,13 +793,14 @@
     },
 
     setRaycasters: function (enabled) {
-      // Menu lives on the left hand — only the right controller gets a select laser
-      this._setHandRaycaster(this.leftHand || document.getElementById('leftHand'), false);
+      // The menu is a sheet on the board: either hand points at it (controllers and hands)
+      this._setHandRaycaster(this.leftHand || document.getElementById('leftHand'), enabled);
       this._setHandRaycaster(this.rightHand || document.getElementById('rightHand'), enabled);
     },
 
     _setHandRaycaster: function (hand, enabled) {
       if (!hand) return;
+      ignoreHiddenHits(hand);
       hand.setAttribute('raycaster', {
         objects: enabled ? '.clickable' : '',
         showLine: enabled,
@@ -675,6 +827,8 @@
       var root = document.getElementById('vr-menu-root');
       if (this.menuVisible) {
         this._attachMenuToLeftHand();
+        this._sheetAt = performance.now();
+        if (root && root.object3D && this._sheetY != null) root.object3D.position.y = this._sheetY - SHEET_SLIDE;
         if (root) {
           root.setAttribute('visible', true);
           if (root.object3D) root.object3D.visible = true;
@@ -929,6 +1083,53 @@
           }
           this._setMusicButton();
           break;
+        case 'settings':
+          // SETTINGS page: colours + background, in place of the level list
+          this.menuMode = 'settings';
+          this.refreshLobbyUI();
+          break;
+        case 'close-menu':
+          this.closeMenu();
+          break;
+        case 'settings-back':
+          this.menuMode = 'single';
+          this.refreshLobbyUI();
+          break;
+        case 'bg-basic':
+        case 'bg-3d':
+        case 'toggle-background':
+          // 3D background (neon city) ↔ plain arena: the plain one is much lighter on Quest
+          if (comp && comp.setBackground3d) {
+            comp.setBackground3d(action === 'toggle-background' ? !comp.isBackground3d() : action === 'bg-3d');
+          }
+          this._setBackgroundButton();
+          break;
+        case 'chain-ripple':
+        case 'chain-classic':
+          // Applies from the next move on (a chain already running finishes its own way)
+          if (window.DotRules && window.DotRules.setChainMode) window.DotRules.setChainMode(action === 'chain-classic' ? 'classic' : 'ripple');
+          this._setChainButtons();
+          break;
+        case 'song-prev':
+        case 'song-next':
+          // SETTINGS → SONG: MIX, then each song; < and > step through them
+          if (window.StacksAudio && window.StacksAudio.setSong) {
+            var opts = ['mix'].concat(window.StacksAudio.songNames());
+            var at = opts.indexOf(window.StacksAudio.getSong());
+            at = (at + (action === 'song-next' ? 1 : opts.length - 1)) % opts.length;
+            window.StacksAudio.setSong(opts[at]);
+          }
+          this._setMusicOptionButtons();
+          break;
+        case 'dyn-on':
+        case 'dyn-off':
+          if (window.StacksAudio && window.StacksAudio.setDynamic) window.StacksAudio.setDynamic(action === 'dyn-on');
+          this._setMusicOptionButtons();
+          break;
+        case 'palette-0': case 'palette-1': case 'palette-2': case 'palette-3':
+          if (comp && comp.applyPalette) comp.applyPalette(parseInt(action.slice(-1), 10));
+          this._setPaletteButtons();
+          break;
         case 'toggle-passthrough': {
           var want = !(window.StacksPassthrough && window.StacksPassthrough.enabled);
           var selfPass = this;
@@ -961,13 +1162,28 @@
           var ct = gt && gt.components && gt.components['dot-game'];
           if (entry != null && ct && ct.setLevel) ct.setLevel(entry);
           this._setLevelUI();
+          // In a bot match: switch to that level right away (no End Match / START needed)
+          if (entry != null && playing && this._soloMatchLeavable()) {
+            ct.onMatchEnded({ cancelled: true, voluntary: true });
+            if (ct._endCard) ct._uiHide(ct._endCard);
+            ct.setLevel(entry);
+            ct.startOfflineBotMatch();
+            if (this.menuVisible) this.toggleMenu();
+          }
           break;
         }
         case 'how-to-play': {
           // Original main menu "How to Play" → interactive tutorial (solo)
           var gh = document.querySelector('[dot-game]');
           var chh = gh && gh.components && gh.components['dot-game'];
-          if (chh && chh.startTutorial && !window.isMultiplayer && !playing) {
+          if (chh && chh.startTutorial && !window.isMultiplayer) {
+            // You're usually in a bot match already (returning players start in one): leave it
+            // quietly, like RESTART does, instead of the button silently doing nothing
+            if (playing) {
+              if (!chh.canRestartMatch || !chh.canRestartMatch()) break;
+              chh.onMatchEnded({ cancelled: true, voluntary: true });
+              if (chh._endCard) chh._uiHide(chh._endCard);
+            }
             chh.startTutorial();
             if (this.menuVisible) this.toggleMenu();
           }
@@ -977,6 +1193,7 @@
           var gc = document.querySelector('[dot-game]');
           var cc = gc && gc.components && gc.components['dot-game'];
           if (cc && cc.cycleColors) cc.cycleColors();
+          this._setPaletteButtons();
           break;
         }
         case 'noop':
@@ -1263,6 +1480,86 @@
       if (txt) txt.setAttribute('value', on ? 'MUSIC' : 'MUTED');
     },
 
+    // SETTINGS → BACKGROUND: the chosen one is filled, the other plain (like SINGLE / MULTI)
+    _setBackgroundButton: function () {
+      var gm = document.querySelector('[dot-game]');
+      var comp = gm && gm.components && gm.components['dot-game'];
+      var on = !!(comp && comp.isBackground3d && comp.isBackground3d());
+      [['menu-bg-basic', !on], ['menu-bg-3d', on]].forEach(function (p) {
+        var btn = document.getElementById(p[0]);
+        if (!btn) return;
+        var color = p[1] ? themeYou() : '#3b6161';
+        btn.setAttribute('material', 'color', color);
+        btn.dataset.baseColor = color;
+        btn.dataset.hoverColor = lightenHex(color, p[1] ? 0.28 : 0.45);
+        var txt = btn.querySelector('a-text');
+        if (txt) txt.setAttribute('color', p[1] ? '#ffffff' : '#b4c8c8');
+      });
+    },
+
+    // SETTINGS → SONG / DYNAMIC: the chosen option is filled, the other plain
+    _setMusicOptionButtons: function () {
+      var SA = window.StacksAudio;
+      var song = SA && SA.getSong ? SA.getSong() : 'mix';
+      var dyn = !!(SA && SA.isDynamic && SA.isDynamic());
+      var LABELS = { mix: 'MIX (ALL SONGS)', original: 'ORIGINAL', reflections: 'REFLECTIONS', machina: 'MACHINA',
+        'beast-phonk': 'BEAST PHONK', 'unleashed-fury': 'UNLEASHED FURY' };
+      var label = document.getElementById('menu-song-label');
+      if (label) label.setAttribute('value', LABELS[song] || String(song).toUpperCase());
+      var box = document.getElementById('menu-song-name');
+      if (box) box.setAttribute('material', 'color', themeYou());
+      this._setPairButtons([['menu-dyn-on', dyn], ['menu-dyn-off', !dyn]]);
+    },
+
+    _setPairButtons: function (pairs) {
+      pairs.forEach(function (p) {
+        var btn = document.getElementById(p[0]);
+        if (!btn) return;
+        var color = p[1] ? themeYou() : '#3b6161';
+        btn.setAttribute('material', 'color', color);
+        btn.dataset.baseColor = color;
+        btn.dataset.hoverColor = lightenHex(color, p[1] ? 0.28 : 0.45);
+        var txt = btn.querySelector('a-text');
+        if (txt) txt.setAttribute('color', p[1] ? '#ffffff' : '#b4c8c8');
+      });
+    },
+
+    // SETTINGS → CHAINS: the chosen method is filled, the other plain
+    _setChainButtons: function () {
+      var mode = (window.DotRules && window.DotRules.getChainMode) ? window.DotRules.getChainMode() : 'ripple';
+      [['menu-chain-ripple', mode === 'ripple'], ['menu-chain-classic', mode === 'classic']].forEach(function (p) {
+        var btn = document.getElementById(p[0]);
+        if (!btn) return;
+        var color = p[1] ? themeYou() : '#3b6161';
+        btn.setAttribute('material', 'color', color);
+        btn.dataset.baseColor = color;
+        btn.dataset.hoverColor = lightenHex(color, p[1] ? 0.28 : 0.45);
+        var txt = btn.querySelector('a-text');
+        if (txt) txt.setAttribute('color', p[1] ? '#ffffff' : '#b4c8c8');
+      });
+    },
+
+    // SETTINGS → COLORS: the current palette's swatch is filled
+    _setPaletteButtons: function () {
+      var gm = document.querySelector('[dot-game]');
+      var comp = gm && gm.components && gm.components['dot-game'];
+      var cur = comp ? (comp._palette || 0) : 0;
+      for (var i = 0; i < 4; i++) {
+        var btn = document.getElementById('menu-palette-' + i);
+        if (!btn) continue;
+        var color = i === cur ? '#9fb8b8' : '#3b6161';
+        btn.setAttribute('material', 'color', color);
+        btn.dataset.baseColor = color;
+        btn.dataset.hoverColor = lightenHex(color, 0.3);
+        // The swatch dots show that palette's own colours (the theme recolouring repaints any
+        // element matching the old palette, these included)
+        btn.querySelectorAll('[data-swatch]').forEach(function (dot) {
+          var want = dot.getAttribute('data-swatch');
+          if (String(dot.getAttribute('color')).toLowerCase() !== want.toLowerCase()) dot.setAttribute('color', want);
+        });
+      }
+    },
+
     _setPassthroughButton: function () {
       var btn = document.getElementById('menu-passthrough-toggle');
       var txt = document.getElementById('menu-passthrough-text');
@@ -1355,7 +1652,8 @@
       var rs = document.getElementById('menu-restart-match');
       var ge = document.querySelector('[dot-game]');
       var comp = ge && ge.components && ge.components['dot-game'];
-      var restart = !!(playing && canControl && comp && comp.canRestartMatch && comp.canRestartMatch());
+      var restart = !!(playing && canControl && comp && comp.canRestartMatch && comp.canRestartMatch()) &&
+        this.menuMode !== 'stats' && this.menuMode !== 'settings';   // START is hidden on those pages too
       if (rs) {
         rs.setAttribute('visible', restart);
         if (rs.object3D) rs.object3D.visible = restart;
@@ -1558,17 +1856,26 @@
     refreshLobbyUI: function () {
       var multi = this.menuMode === 'multi';
       var stats = this.menuMode === 'stats';
-      if (this.singleSection) this.singleSection.setAttribute('visible', !multi && !stats);
+      var settings = this.menuMode === 'settings';
+      if (this.singleSection) this.singleSection.setAttribute('visible', !multi && !stats && !settings);
       if (this.lobbySection) this.lobbySection.setAttribute('visible', multi);
       if (this.statsSection) this.statsSection.setAttribute('visible', stats);
+      var setSec = document.getElementById('menu-settings-section');
+      if (setSec) setSec.setAttribute('visible', settings);
       this._refreshQueuePanel();
       var startBtn = document.getElementById('menu-start-match');
-      if (startBtn) startBtn.setAttribute('visible', !stats);
+      if (startBtn) startBtn.setAttribute('visible', !stats && !settings);
+      var startGlow = document.getElementById('menu-start-glow');
+      if (startGlow) startGlow.setAttribute('visible', !stats && !settings);
       this._setTabColors();
       this._setLobbyLabel();
       this._setStartButton();
       this._setMusicButton();
       this._setPassthroughButton();
+      this._setBackgroundButton();
+      this._setChainButtons();
+      this._setMusicOptionButtons();
+      this._setPaletteButtons();
       this._setBoardButton();
       this._setStartTypeButton();
       this._setCrossPlayButton();
@@ -1629,6 +1936,8 @@
     _movePlayerTo: function (pos) {
       var player = document.getElementById('player');
       if (!player) return;
+      var gmP = getStacksGame();
+      if (gmP) gmP._poseSeat = null;   // not a play seat: don't remember this spot as your play spot
       player.setAttribute('position', pos.x + ' ' + (pos.y || 0) + ' ' + pos.z);
       // Yaw on player (locomotion root) — never offset #rig or snap-turn orbits off-body
       player.object3D.rotation.y = THREE.MathUtils.degToRad(pos.ry || 0);
@@ -1700,10 +2009,14 @@
       if (key === this._poseKey) return;
       this._poseKey = key;
 
-      if (usePlaySeat && isRed) {
-        this._movePlayerTo((compSeat && compSeat.seatPose && compSeat.seatPose('red')) || PLAY_POSITION_RED);
+      if (usePlaySeat && compSeat && compSeat._placeAtSeat) {
+        // Play seat: with the spot / turn you last chose there
+        compSeat._placeAtSeat(isRed ? 'red' : 'blue');
+        this._resetRigLocal();
+      } else if (usePlaySeat && isRed) {
+        this._movePlayerTo(PLAY_POSITION_RED);
       } else if (usePlaySeat) {
-        this._movePlayerTo((compSeat && compSeat.seatPose && compSeat.seatPose('blue')) || PLAY_POSITION_BLUE);
+        this._movePlayerTo(PLAY_POSITION_BLUE);
       } else {
         this._movePlayerTo(ring[ringIdx]);
       }
@@ -1769,44 +2082,8 @@
           return Math.floor(s / 60) + ':' + ((s % 60) < 10 ? '0' : '') + (s % 60);
         };
 
-      var summary = document.getElementById('menu-stats-summary');
-      var panel = document.getElementById('menu-stats-text');
-      var pageEl = document.getElementById('menu-stats-page');
-      if (!panel) return;
-
-      var wins = 0;
-      var losses = 0;
-      for (var wi = 0; wi < list.length; wi++) {
-        if (list[wi].result === 'WIN') wins++;
-        else if (list[wi].result === 'LOSS') losses++;
-      }
-
-      // DotminationVR terms only (StacksVR's MPM / Atk / Blk / Lay / Peak don't exist here)
       var gmc = document.querySelector('[dot-game]');
       var dg = gmc && gmc.components && gmc.components['dot-game'];
-      var lvlInfo = dg && dg.levelInfo ? dg.levelInfo() : null;
-      var sumLines = [];
-      if (bests && (bests.matches | 0) > 0) {
-        sumLines.push(nick + '  ' + (bests.wins | 0) + 'W-' + (bests.losses | 0) + 'L' +
-          (lvlInfo ? '   Level ' + lvlInfo.max + ' unlocked' : ''));
-        sumLines.push('Most chains ' + (bests.bestChains | 0) +
-          '   Longest chain ' + ((bests.bestMaxCombo | 0) >= 2 ? (bests.bestMaxCombo | 0) : '-') +
-          '   Win streak ' + (bests.bestWinStreak | 0));
-        // Original "View Stats": best / worst level time
-        var ex = dg && dg.levelTimeExtremes ? dg.levelTimeExtremes() : null;
-        if (ex && ex.best) {
-          sumLines.push('Best time ' + ex.best.time + ' (L' + ex.best.level + ')' +
-            '   Worst time ' + ex.worst.time + ' (L' + ex.worst.level + ')');
-        } else {
-          sumLines.push('Longest match ' + fmt(bests.longestMs));
-        }
-      } else if (list.length) {
-        sumLines.push((this.statsSubTab === 'multi' ? 'PvP' : 'vs Bot') +
-          '  ' + wins + 'W-' + losses + 'L');
-      } else {
-        sumLines.push('No ' + (this.statsSubTab === 'multi' ? 'PvP' : 'bot') + ' matches yet');
-      }
-      if (summary) summary.setAttribute('value', sumLines.join('\n'));
 
       var replayBtns = [];
       var replayTexts = [];
@@ -1816,67 +2093,48 @@
         if (replayBtns[ri]) replayBtns[ri].setAttribute('visible', false);
       }
 
-      if (!list.length) {
-        panel.setAttribute('value', 'Play a match to track\nprogression & bests.');
-        if (pageEl) pageEl.setAttribute('value', '');
-        return;
-      }
-
       var totalPages = Math.max(1, Math.ceil(list.length / this.STATS_PER_PAGE));
       if (this.statsPage >= totalPages) this.statsPage = totalPages - 1;
       if (this.statsPage < 0) this.statsPage = 0;
       var start = this.statsPage * this.STATS_PER_PAGE;
       var end = Math.min(start + this.STATS_PER_PAGE, list.length);
-      var lines = [];
-      var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      ['menu-stats-prev', 'menu-stats-next'].forEach(function (id) {
+        var b = document.getElementById(id);
+        if (b) b.setAttribute('visible', totalPages > 1);
+      });
+      var clr = document.getElementById('menu-stats-clear');
+      if (clr) clr.setAttribute('visible', list.length > 0);
 
-      for (var j = start; j < end; j++) {
-        var m = list[j];
-        var res = m.result || '?';
-        var header = '#' + (j + 1) + ' ' + res + '  ' +
-          (m.playerScore | 0) + '-' + (m.opponentScore | 0);
-        if (m.opponentName) header += ' vs ' + m.opponentName;
-        else if (m.bot) header += ' vs Bot';
-        lines.push(header);
-        var p = m.player || {};
-        if (p.blocks != null) {
-          lines.push('  ' + (m.level ? 'Level ' + m.level : (m.bot ? 'Random map' : 'PvP')) +
-            '  Moves ' + (p.blocks | 0) +
-            '  Chains ' + (p.chains | 0) +
-            '  Longest ' + ((p.maxCombo | 0) >= 2 ? (p.maxCombo | 0) : '-') +
-            '  ' + fmt(p.durationMs));
-        }
-        if (m.timestamp) {
-          var d = new Date(m.timestamp);
-          lines.push('  ' + months[d.getMonth()] + ' ' + d.getDate() +
-            ' ' + d.getHours() + ':' +
-            (d.getMinutes() < 10 ? '0' : '') + d.getMinutes());
-        }
-        lines.push('');
-      }
-      panel.setAttribute('value', lines.join('\n'));
-      if (pageEl) {
-        pageEl.setAttribute('value',
-          totalPages > 1 ? (this.statsPage + 1) + ' / ' + totalPages : '');
-      }
-
+      this._drawStatsCanvas({
+        multi: this.statsSubTab === 'multi',
+        list: list, start: start, end: end, page: this.statsPage, pages: totalPages,
+        game: dg, fmt: fmt
+      });
+      if (!list.length) return;
       var activeTs = (window.replayActive && window.matchReplayPlayer)
         ? window.matchReplayPlayer._matchTimestamp : null;
       var gate = window.stacksReplayGate;
       var liveMatch = gate ? gate.isLiveMatchPlaying() : this._isRealMatchPlaying();
-      var canStartWatch = gate ? gate.canStart() : !liveMatch;
+      // A bot match doesn't block Watch (pressing it leaves the match); only a PvP match does
+      var soloLeavable = liveMatch && !!this._soloMatchLeavable();
+      if (soloLeavable) liveMatch = false;
+      var canStartWatch = soloLeavable || (gate ? gate.canStart() : !liveMatch);
       var canStopWatch = gate ? gate.canCancel() : true;
       if (!window.matchReplayStorage) return;
       var selfStats = this;
+      // Hover-off restores dataset.baseColor, so the state colour must be stored there too
+      function setBtnColor(btn, color) {
+        btn.dataset.baseColor = color;
+        btn.dataset.hoverColor = lightenHex(color, 0.42);
+        if (selfStats._hoveredBtn !== btn) btn.setAttribute('material', 'color', color);
+      }
       for (var si = 0; si < end - start; si++) {
         (function (slotIdx, match) {
           if (!match || !match.timestamp) return;
           if (activeTs && match.timestamp === activeTs) {
             if (replayBtns[slotIdx]) {
               replayBtns[slotIdx].setAttribute('visible', true);
-              replayBtns[slotIdx].setAttribute('material', 'color',
-                canStopWatch ? '#c0392b' : '#555555');
+              setBtnColor(replayBtns[slotIdx], canStopWatch ? '#c0392b' : '#555555');
             }
             if (replayTexts[slotIdx]) {
               replayTexts[slotIdx].setAttribute('value', canStopWatch ? 'Stop' : 'Watching');
@@ -1889,21 +2147,151 @@
             var usable = (replay.events && replay.events.length) ||
               (replay.frames && replay.frames.length);
             if (!usable) return;
+            // A replay can't start during a PvP match: no button then (it shows again afterwards)
+            if (liveMatch) return;
             replayBtns[slotIdx].setAttribute('visible', true);
-            if (liveMatch || !canStartWatch) {
-              replayBtns[slotIdx].setAttribute('material', 'color', '#555555');
-              if (replayTexts[slotIdx]) {
-                replayTexts[slotIdx].setAttribute('value',
-                  liveMatch ? 'In match' : 'Watch');
-              }
-            } else {
-              replayBtns[slotIdx].setAttribute('material', 'color', themeYouLight());
-              if (replayTexts[slotIdx]) replayTexts[slotIdx].setAttribute('value', 'Watch');
-            }
+            setBtnColor(replayBtns[slotIdx], canStartWatch ? themeYouLight() : '#555555');
+            if (replayTexts[slotIdx]) replayTexts[slotIdx].setAttribute('value', 'Watch');
             if (selfStats.refreshRaycasters) selfStats.refreshRaycasters();
           }).catch(function () { /* no replay */ });
         })(si, list[start + si]);
       }
+    },
+
+    /** Stats page canvas (in-world card style): result tiles, level progress, records and the
+     *  recent matches (their Watch buttons and the pager are menu buttons laid on top). */
+    _drawStatsCanvas: function (o) {
+      var host = document.getElementById('menu-stats-canvas');
+      var UI = window.DotUI;
+      if (!host || !host.object3D || !UI) return;
+      var W = 0.74, H = 0.315, PX = 1500;
+      if (!this._statsCv) {
+        var cv = document.createElement('canvas');
+        cv.width = Math.round(W * PX); cv.height = Math.round(H * PX);
+        var tex = new THREE.CanvasTexture(cv);
+        if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        var mesh = new THREE.Mesh(new THREE.PlaneGeometry(W, H),
+          new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+        mesh.renderOrder = SHEET_RO + 1;
+        host.object3D.add(mesh);
+        this._statsCv = { cv: cv, ctx: cv.getContext('2d'), tex: tex };
+      }
+      var cv2 = this._statsCv.cv, ctx = this._statsCv.ctx, F = UI.FONT;
+      var cw = cv2.width, P = function (m) { return Math.round(m * PX); };
+      var you = themeYou(), opp = themeOpp(), TEXT2 = '#b4c8c8', TILE = '#3b6161';
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cw, cv2.height);
+      ctx.textBaseline = 'middle';
+      function box(x, y, w, h, r, fill) { UI.roundRect(ctx, x, y, w, h, r); ctx.fillStyle = fill; ctx.fill(); }
+      function text(t, x, y, size, color, weight, align) {
+        ctx.font = (weight || '700') + ' ' + size + 'px ' + F;
+        ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.fillText(t, x, y);
+        return ctx.measureText(t).width;
+      }
+
+      // Results of this tab (history is newest first)
+      var list = o.list, wins = 0, losses = 0, draws = 0, streak = 0, best = 0;
+      var mostChains = 0, longest = 0, fastest = 0;
+      for (var i = list.length - 1; i >= 0; i--) {
+        var r = list[i], p = r.player || {};
+        if (r.result === 'WIN') {
+          wins++; streak++; if (streak > best) best = streak;
+          if (p.durationMs && (!fastest || p.durationMs < fastest)) fastest = p.durationMs;
+        } else { if (r.result === 'LOSS') losses++; else if (r.result === 'DRAW') draws++; streak = 0; }
+        if ((p.chains | 0) > mostChains) mostChains = p.chains | 0;
+        if ((p.maxCombo | 0) > longest) longest = p.maxCombo | 0;
+      }
+      var played = wins + losses + draws;
+
+      // 1 · Tiles
+      var gap = P(0.012), tw = (cw - 3 * gap) / 4, th = P(0.07);
+      var tiles = [
+        { v: String(wins), l: 'WINS', c: you },
+        { v: String(losses), l: 'LOSSES', c: '#ffffff' },
+        { v: played ? Math.round(wins * 100 / played) + '%' : '-', l: 'WIN RATE', c: '#ffffff' },
+        { v: String(best), l: 'BEST STREAK', c: opp }
+      ];
+      tiles.forEach(function (t, n) {
+        var x = n * (tw + gap);
+        box(x, 0, tw, th, 18, TILE);
+        text(t.v, x + tw / 2, th * 0.42, 58, t.c, '700', 'center');
+        text(t.l, x + tw / 2, th * 0.8, 24, TEXT2, '700', 'center');
+      });
+
+      // 2 · Level progress (vs BOT) or PvP summary
+      var y2 = P(0.083);
+      if (!o.multi && o.game && o.game.levelInfo) {
+        var max = o.game.levelInfo().max | 0, TOTAL = 200, stars = 0;
+        for (var n2 = 1; n2 <= max; n2++) stars += o.game.levelStars ? o.game.levelStars(n2).stars : 0;
+        var lw = text('LEVELS', 0, y2 + P(0.011), 26, TEXT2, '700');
+        var bx = lw + P(0.015), bw = cw * 0.56 - bx, bh = P(0.014), by = y2 + P(0.004);
+        box(bx, by, bw, bh, bh / 2, 'rgba(0,0,0,0.3)');
+        box(bx, by, Math.max(bh, bw * Math.min(1, max / TOTAL)), bh, bh / 2, you);
+        text(max + ' / ' + TOTAL + ' unlocked', bx + bw + P(0.012), y2 + P(0.011), 28, '#ffffff', '700');
+        UI.star(ctx, cw - P(0.095), y2 + P(0.011), 15, UI.STAR_ON);
+        text(stars + ' / ' + (max * 3), cw - P(0.082), y2 + P(0.011), 28, '#ffffff', '700');
+        var ex = o.game.levelTimeExtremes ? o.game.levelTimeExtremes() : null;
+        var line2 = ex && ex.best
+          ? 'Fastest level ' + ex.best.time + ' (L' + ex.best.level + ')   ·   Slowest ' + ex.worst.time + ' (L' + ex.worst.level + ')'
+          : 'Win a level to set your best times';
+        text(line2, 0, y2 + P(0.033), 24, TEXT2, '400');
+      } else {
+        var names = {};
+        list.forEach(function (r2) { if (r2.opponentName) names[r2.opponentName] = 1; });
+        text(played + ' PvP match' + (played === 1 ? '' : 'es') + '   ·   ' + Object.keys(names).length + ' different players',
+          0, y2 + P(0.011), 28, '#ffffff', '700');
+        text('Draws ' + draws, 0, y2 + P(0.033), 24, TEXT2, '400');
+      }
+
+      // 3 · Records
+      var y3 = P(0.141), x3 = 0;
+      [['Most chains ', mostChains ? String(mostChains) : '-'],
+        ['Longest chain ', longest >= 2 ? String(longest) : '-'],
+        ['Fastest win ', fastest ? o.fmt(fastest) : '-']].forEach(function (rc, n3) {
+        if (n3) x3 += text('   ·   ', x3, y3, 26, '#5f8080', '400');
+        x3 += text(rc[0], x3, y3, 26, TEXT2, '400');
+        x3 += text(rc[1], x3, y3, 26, '#ffffff', '700');
+      });
+
+      // 4 · Recent matches
+      var yh = P(0.172);
+      text('RECENT MATCHES', 0, yh, 26, opp, '700');
+      if (o.pages > 1) text((o.page + 1) + ' / ' + o.pages, cw - P(0.085), yh, 26, TEXT2, '700', 'center');
+      if (!list.length) {
+        box(0, P(0.19), cw, P(0.1), 18, 'rgba(0,0,0,0.18)');
+        text('No ' + (o.multi ? 'PvP' : 'bot') + ' matches yet', cw / 2, P(0.225), 34, '#ffffff', '700', 'center');
+        text('Play one and your results, records and replays show up here.', cw / 2, P(0.262), 26, TEXT2, '400', 'center');
+      }
+      var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (var k2 = o.start; k2 < o.end; k2++) {
+        var m = list[k2], pm = m.player || {}, row = k2 - o.start;
+        var cy = P(0.205 + 0.042 * row), rh = P(0.036), ry = cy - rh / 2;
+        box(0, ry, cw, rh, 14, 'rgba(0,0,0,0.18)');
+        var res = m.result || '?';
+        var pill = res === 'WIN' ? you : res === 'DRAW' ? '#c9a227' : '#4a6b6b';
+        box(P(0.008), cy - P(0.012), P(0.07), P(0.024), P(0.012), pill);
+        text(res, P(0.043), cy + 1, 24, '#ffffff', '700', 'center');
+        text((m.playerScore | 0) + ' – ' + (m.opponentScore | 0), P(0.092), cy, 32, '#ffffff', '700');
+        var what = 'vs ' + (m.opponentName || (m.bot ? 'Bot' : 'Player')) + '  ·  ' +
+          (m.level ? 'Level ' + m.level : (m.bot ? 'Random map' : 'PvP'));
+        text(what, P(0.2), cy, 26, TEXT2, '400');
+        var meta = pm.durationMs ? o.fmt(pm.durationMs) : '';
+        if (m.timestamp) {
+          var d = new Date(m.timestamp);
+          meta += (meta ? '   ' : '') + months[d.getMonth()] + ' ' + d.getDate();
+        }
+        text(meta, cw - P(0.11), cy, 24, TEXT2, '400', 'right');
+      }
+      this._statsCv.tex.needsUpdate = true;
+    },
+
+    /** A solo bot match can be left quietly for a replay (like HOW TO PLAY / RESTART); a match
+     *  against a real person can't. Returns the game component when leaving is allowed. */
+    _soloMatchLeavable: function () {
+      var gm = document.querySelector('[dot-game]');
+      var c = gm && gm.components && gm.components['dot-game'];
+      return c && c.canRestartMatch && c.canRestartMatch() ? c : null;
     },
 
     _toggleReplaySlot: function (slot) {
@@ -1928,6 +2316,12 @@
         return;
       }
 
+      // In a bot match: leave it first instead of making you press End Match
+      var solo = this._isRealMatchPlaying() && this._soloMatchLeavable();
+      if (solo) {
+        solo.onMatchEnded({ cancelled: true, voluntary: true });
+        if (solo._endCard) solo._uiHide(solo._endCard);
+      }
       if (gate && !gate.canStart()) return;
       if (window.startMatchReplay) {
         window.startMatchReplay(match.timestamp);

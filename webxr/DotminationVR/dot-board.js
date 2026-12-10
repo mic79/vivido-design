@@ -99,6 +99,8 @@
     this.root.add(this.panel);
     // No separate frame: the rounded rim (current player's colour) outlines the board.
     this._build3D();
+    this._buildOverlay();
+    this._canvasDrawn = false;
     this._dirty = true;
     this._draw(performance.now());
   };
@@ -158,7 +160,7 @@
     for (var m = 0; m < MAX_RINGS; m++) this.root.add(this._ringMeshes[m]);
   };
 
-  // ── Ripples + floating "+1" as pooled 3D quads (animate every frame, no canvas uploads) ──
+  // ── Ripples + floating "+1" as instanced 3D quads (animate every frame, no canvas uploads) ──
   var PLUS_TEX = null;
   function plusTexture() {
     if (PLUS_TEX) return PLUS_TEX;
@@ -171,48 +173,80 @@
     if ('colorSpace' in PLUS_TEX && THREE.SRGBColorSpace) PLUS_TEX.colorSpace = THREE.SRGBColorSpace;
     return PLUS_TEX;
   }
-  View.prototype._fxPool = function (kind) {
-    var pool = kind === 'plus' ? (this._plusPool = this._plusPool || []) : (this._ripplePool = this._ripplePool || []);
-    for (var i = 0; i < pool.length; i++) if (!pool[i].visible) return pool[i];
-    if (pool.length >= (kind === 'plus' ? 64 : 24)) return null;
-    var m;
+  // One instanced mesh per effect kind: a big chain used to add up to 88 separate meshes (one draw call
+  // each, twice in stereo), which dropped frames on Quest. Now: 2 draw calls, whatever the chain size.
+  var PLUS_MAX = 64, RIPPLE_MAX = 24;
+  /** MeshBasicMaterial + a per-instance alpha (instanceColor already gives per-instance colour). */
+  function fxMaterial(opts) {
+    var m = new THREE.MeshBasicMaterial(Object.assign({ transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }, opts));
+    m.onBeforeCompile = function (sh) {
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float fxAlpha;\nvarying float vFxAlpha;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFxAlpha = fxAlpha;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vFxAlpha;')
+        .replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\ndiffuseColor.a *= vFxAlpha;');
+    };
+    m.customProgramCacheKey = function () { return 'dotfx'; };
+    return m;
+  }
+  View.prototype._fxMesh = function (kind) {
+    var key = kind === 'plus' ? '_plusIM' : '_rippleIM';
+    if (this[key]) return this[key];
+    var geo, mat, max, im;
     if (kind === 'plus') {
       var h = 24 * 1.4 * METERS_PER_PX;
-      m = new THREE.Mesh(this._plusGeo || (this._plusGeo = new THREE.PlaneGeometry(h * 1.6, h)), new THREE.MeshBasicMaterial({
-        map: plusTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
-      m.renderOrder = 5;
+      geo = new THREE.PlaneGeometry(h * 1.6, h); mat = fxMaterial({ map: plusTexture() }); max = PLUS_MAX;
     } else {
-      m = new THREE.Mesh(this._rippleGeo || (this._rippleGeo = new THREE.CircleGeometry(1, 40)), new THREE.MeshBasicMaterial({
-        color: 0xc8c8c8, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
-      m.renderOrder = 2;
+      geo = new THREE.CircleGeometry(1, 40); mat = fxMaterial({}); max = RIPPLE_MAX;
     }
-    m.visible = false; m.frustumCulled = false;
-    this.root.add(m); pool.push(m);
-    return m;
+    im = new THREE.InstancedMesh(geo, mat, max);
+    im.geometry.setAttribute('fxAlpha', new THREE.InstancedBufferAttribute(new Float32Array(max), 1));
+    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (var j = 0; j < max; j++) im.setColorAt(j, (this._c3 || new THREE.Color()).setRGB(1, 1, 1));
+    im.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    im.renderOrder = kind === 'plus' ? 5 : 2;
+    im.frustumCulled = false; im.count = 0; im.visible = false;
+    this.root.add(im);
+    return (this[key] = im);
   };
   View.prototype._tickFx3D = function (now) {
+    if (!this._fx.length && !this._fxShown) return;
     var keep = [], v = this._fxV || (this._fxV = new THREE.Vector3());
+    var plus = this._fxMesh('plus'), rip = this._fxMesh('ripple'), np = 0, nr = 0;
+    var pa = plus.geometry.attributes.fxAlpha.array, ra = rip.geometry.attributes.fxAlpha.array;
+    var m4 = this._fxM4 || (this._fxM4 = new THREE.Matrix4()), c = this._fxC || (this._fxC = new THREE.Color());
     for (var i = 0; i < this._fx.length; i++) {
       var e = this._fx[i], age = now - e.t0;
       var life = e.kind === 'plus' ? 800 : 400;
-      if (age > life) { if (e.mesh) { e.mesh.visible = false; e.mesh = null; } continue; }
-      if (!e.mesh) { e.mesh = this._fxPool(e.kind); if (!e.mesh) continue; e.mesh.visible = true; }
-      this.cellLocal(e.i, v);
+      if (age > life) continue;
       var u = Math.max(0, age / life);
+      this.cellLocal(e.i, v);
       if (e.kind === 'plus') {
+        if (np >= PLUS_MAX) continue;
         var ease = 1 - (1 - u) * (1 - u);
-        e.mesh.position.set(v.x, v.y + 40 * METERS_PER_PX * ease, 0.0015);
-        e.mesh.material.color.set(this.colors[e.o] || '#ffffff');
-        e.mesh.material.opacity = 1 - ease;
+        m4.makeTranslation(v.x, v.y + 40 * METERS_PER_PX * ease, 0.0015);
+        plus.setMatrixAt(np, m4); plus.setColorAt(np, c.set(this.colors[e.o] || '#ffffff'));
+        pa[np++] = 1 - ease;
       } else {
+        if (nr >= RIPPLE_MAX) continue;
         var rr = Math.max(1e-4, 50 * 1.5 * u * METERS_PER_PX);
-        e.mesh.position.set(v.x, v.y, 0.0005); e.mesh.scale.set(rr, rr, 1);
-        e.mesh.material.color.set(e.warn ? 0xffb300 : 0xc8c8c8);
-        e.mesh.material.opacity = 0.5 * (1 - u);
+        m4.makeScale(rr, rr, 1).setPosition(v.x, v.y, 0.0005);
+        rip.setMatrixAt(nr, m4); rip.setColorAt(nr, c.set(e.warn ? 0xffb300 : 0xc8c8c8));
+        ra[nr++] = 0.5 * (1 - u);
       }
       keep.push(e);
     }
     this._fx = keep;
+    [[plus, np], [rip, nr]].forEach(function (p) {
+      var im = p[0], n = p[1];
+      im.count = n; im.visible = n > 0;
+      if (n) {
+        im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true;
+        im.geometry.attributes.fxAlpha.needsUpdate = true;
+      }
+    });
+    this._fxShown = np + nr > 0;
   };
 
   View.prototype._place = function (mesh, idx, x, y, z, r) {
@@ -350,7 +384,8 @@
     var now = performance.now();
     if (res && res.steps) {
       this._fx.push({ kind: 'ripple', i: res.cell, t0: now });
-      for (var k = 0; k < res.steps.length; k++) this._queue.push({ step: res.steps[k], first: k === 0 });
+      // Ripple steps carry t (ms after the tap) and play at that time; classic ones 0.1 s apart
+      for (var k = 0; k < res.steps.length; k++) this._queue.push({ step: res.steps[k], first: k === 0, t: res.steps[k].t });
     }
     if (finalState) this._queue.push({ sync: finalState.serialize() });
     if (!this._stepAt) this._stepAt = now;
@@ -383,7 +418,7 @@
   View.prototype._float = function (i, owner, now) {
     this._fx.push({ kind: 'plus', i: i, o: owner, t0: now });
     if (this._fx.length > 120) {
-      this._fx.splice(0, this._fx.length - 120).forEach(function (e) { if (e.mesh) e.mesh.visible = false; });
+      this._fx.splice(0, this._fx.length - 120);
     }
   };
 
@@ -402,7 +437,17 @@
 
   /** ms left in the queued animation. */
   View.prototype.remainingMs = function () {
-    return this._queue.length * this.speed;
+    var ms = 0, base = null, now = performance.now();
+    for (var k = 0; k < this._queue.length; k++) {
+      var it = this._queue[k];
+      if (it.t == null) { ms += this.speed; continue; }
+      if (it.first) base = ms;
+      // a started move counts from when it began
+      var startAt = base != null ? base : (this._t0Move || now) - now;
+      var end = startAt + it.t;
+      if (end > ms) ms = end;
+    }
+    return ms;
   };
 
   View.prototype.flashCells = function (cells) {
@@ -427,8 +472,13 @@
 
   View.prototype.tick = function (now, dt) {
     now = now || performance.now();
-    while (this._queue.length && now >= this._stepAt) {
-      var item = this._queue.shift();
+    while (this._queue.length) {
+      var item = this._queue[0];
+      if (item.t != null) {
+        if (item.first) { if (now < this._stepAt) break; this._t0Move = now; }
+        if (now < this._t0Move + item.t) break;
+      } else if (now < this._stepAt) break;
+      this._queue.shift();
       var st = this._runStep(item, now, false);
       this._stepAt = st ? now + this.speed : now; // original: 0.1 s per increment
     }
@@ -448,20 +498,29 @@
       }
     }
     this._tickFx3D(now);
-    var canvasAnim = this._highlights.length || this._threat > 0;   // tutorial pulse / RUSH warning only
-    if (this._dirty || (canvasAnim && now - this._lastCanvasDraw >= 33)) this._draw(now);
+    if (this._dirty) this._draw(now);
     else if (animating) this._update3D();
+    if (this._threat > 0 || this._highlights.length || this._hlShown) {   // tutorial pulse / RUSH warning
+      this._animOverlay(now); this._hlShown = this._highlights.length > 0;
+    }
     return this.busy();
   };
 
   View.prototype._draw = function (now) {
-    var ctx = this.ctx, W = this.canvas.width, H = this.canvas.height;
-    ctx.clearRect(0, 0, W, H);
-    var r = 22 * K;
-    // Field card + grid never change: drawn once into a cached canvas, then blitted
-    if (!this._bg || this._bg.width !== W || this._bg.height !== H) this._bg = this._buildBg(W, H, r);
-    ctx.drawImage(this._bg, 0, 0);
-    this._drawRest(now, ctx, W, H, r);
+    // The canvas holds only the field card + grid, which never change: drawn and uploaded once.
+    // Everything that changes lives in the 3D overlay (_syncOverlay) and the 3D dots (_update3D).
+    if (!this._canvasDrawn) {
+      var ctx = this.ctx, W = this.canvas.width, H = this.canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(this._buildBg(W, H, 22 * K), 0, 0);
+      this.tex.needsUpdate = true;
+      this._canvasDrawn = true;
+    }
+    this._syncOverlay();
+    this._animOverlay(now || performance.now());
+    this._dirty = false;
+    this._lastCanvasDraw = now;
+    this._update3D();
   };
 
   View.prototype._buildBg = function (W, H, r) {
@@ -486,73 +545,120 @@
     return bg;
   };
 
-  View.prototype._drawRest = function (now, ctx, W, H, r) {
-    // Rim in turn colour (pulses amber when a RUSH infection is incoming)
-    var rim = this._rimTarget;
-    ctx.lineWidth = 7 * K;
-    ctx.strokeStyle = rim;
+  // ── Overlay: rim, empty-dot markers, hover / bot / tutorial rings as 3D meshes ──
+  // These change with every move, turn, chain step and hover. Drawn on the canvas, each change
+  // re-uploaded the whole ~900x1260 board texture (several ms on Quest: dropped frames). As meshes a
+  // change only touches a colour or a tiny instance buffer; the canvas is drawn and uploaded once.
+  var OV_Z = 0.0004, OV_ORDER = 2.5;
+  function ovMat(opacity) {
+    return new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: opacity, depthWrite: false,
+      side: THREE.DoubleSide, toneMapped: false });
+  }
+  function roundRect(Ctor, w, h, rad) {
+    var s = new Ctor(), x = -w / 2, y = -h / 2;
+    s.moveTo(x + rad, y); s.lineTo(x + w - rad, y); s.absarc(x + w - rad, y + rad, rad, -Math.PI / 2, 0, false);
+    s.lineTo(x + w, y + h - rad); s.absarc(x + w - rad, y + h - rad, rad, 0, Math.PI / 2, false);
+    s.lineTo(x + rad, y + h); s.absarc(x + rad, y + h - rad, rad, Math.PI / 2, Math.PI, false);
+    s.lineTo(x, y + rad); s.absarc(x + rad, y + rad, rad, Math.PI, Math.PI * 1.5, false);
+    return s;
+  }
+  function dashedRingGeo(rIn, rOut, dash, gap) {
+    var circ = Math.PI * (rIn + rOut), n = Math.max(1, Math.round(circ / (dash + gap)));
+    var seg = 2 * Math.PI / n, dashA = seg * dash / (dash + gap), pos = [], idx = [], STEPS = 4;
+    for (var k = 0; k < n; k++) {
+      var base = pos.length / 3;
+      for (var s = 0; s <= STEPS; s++) {
+        var a = k * seg + dashA * s / STEPS, c = Math.cos(a), sn = Math.sin(a);
+        pos.push(c * rIn, sn * rIn, 0, c * rOut, sn * rOut, 0);
+        if (s < STEPS) { var b = base + s * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); }
+      }
+    }
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+    return g;
+  }
+
+  View.prototype._buildOverlay = function () {
+    var cp = METERS_PER_PX / K;                       // metres per canvas px
+    var W = this.canvas.width * cp, H = this.canvas.height * cp, r = 22 * K * cp, lw = 7 * K * cp;
+    var outer = roundRect(THREE.Shape, W, H, r + lw / 2);
+    outer.holes.push(roundRect(THREE.Path, W - 2 * lw, H - 2 * lw, Math.max(1e-4, r - lw / 2)));
+    var add = function (m) { m.position.z = OV_Z; m.renderOrder = OV_ORDER; m.frustumCulled = false; this.root.add(m); return m; }.bind(this);
+    this._rimMesh = add(new THREE.Mesh(new THREE.ShapeGeometry(outer, 10), ovMat(1)));
+    this._emptyMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 20), ovMat(0.4), this.layout.count);
+    add(this._emptyMesh); this._emptyMesh.position.z = 0;
+    // Unit rings (radius 1 = 26 canvas-px ring, 2 px line), scaled to each ring's radius
+    var ringGeo = this._ovRingGeo = new THREE.RingGeometry(25 / 26, 27 / 26, 48);
+    this._hoverRings = [add(new THREE.Mesh(ringGeo, ovMat(0.5))), add(new THREE.Mesh(ringGeo, ovMat(0.5)))];
+    this._botRing = add(new THREE.Mesh(dashedRingGeo(28.75 * K * cp, 31.25 * K * cp, 6 * K * cp, 5 * K * cp), ovMat(0.9)));
+    this._hoverRings[0].visible = this._hoverRings[1].visible = this._botRing.visible = false;
+    this._hlRings = [];
+  };
+
+  View.prototype._cellXY = function (i) {
+    var c = this.layout.cells[i];
+    this._xy = this._xy || { x: 0, y: 0 };
+    this._xy.x = (M + c.x - this.pxW / 2) * METERS_PER_PX; this._xy.y = (this.pxH / 2 - (M + c.y)) * METERS_PER_PX;
+    return this._xy;
+  };
+
+  /** Everything that used to be redrawn on the canvas: now only colours, positions and visibility. */
+  View.prototype._syncOverlay = function () {
+    if (!this._rimMesh) return;
+    var cp = METERS_PER_PX / K;
+    this._rimMesh.material.color.set(this._rimTarget);
+    var em = this._emptyMesh;
+    em.material.color.set(this.turnColor);
+    for (var i = 0; i < this.layout.count; i++) {
+      var p = this._cellXY(i), o = this.dispOwner[i];
+      var hovered = this._hover[0] === i || this._hover[1] === i;
+      // Empty: 5% dot (15% on hover), tinted in the current player's colour, opacity 0.4
+      var rad = (o === 0 || this._size[i] <= 0.05) ? Math.max(64 * (hovered ? 0.15 : 0.05) / 2 * K, 1.6 * K) * cp : 0;
+      this._place(em, i, p.x, p.y, OV_Z, rad);
+    }
+    em.instanceMatrix.needsUpdate = true;
+    for (var s = 0; s < 2; s++) {
+      var ring = this._hoverRings[s], hi = this._hover[s];
+      ring.visible = hi >= 0 && hi < this.layout.count;
+      if (!ring.visible) continue;
+      var q = this._cellXY(hi), ho = this.dispOwner[hi], R;
+      if (ho === 0 || this._size[hi] <= 0.05) { R = 26 * K; ring.material.color.set(this.turnColor); ring.material.opacity = 0.5; }
+      else {
+        R = Math.max(64 * 0.16 * Math.max(0, this._size[hi]) / 2 * K * 1.2 + 6 * K, 26 * K);
+        ring.material.color.set(this.colors[ho] || this.colors[0]); ring.material.opacity = 0.6;
+      }
+      ring.position.set(q.x, q.y, OV_Z); ring.scale.setScalar(R * cp);
+    }
+    var bc = this._botChoice;
+    this._botRing.visible = bc >= 0 && bc < this.layout.count;
+    if (this._botRing.visible) {
+      var bpos = this._cellXY(bc);
+      this._botRing.position.set(bpos.x, bpos.y, OV_Z);
+      this._botRing.material.color.set(this.turnColor);      // in the moving bot's colour
+    }
+  };
+
+  /** Per-frame bits: RUSH warning pulse on the rim, tutorial "tap here" rings. */
+  View.prototype._animOverlay = function (now) {
+    if (!this._rimMesh) return;
     if (this._threat > 0) {
       var th = 0.5 + 0.5 * Math.sin(now * 0.02);
-      ctx.strokeStyle = th * this._threat > 0.35 ? '#ffb300' : rim;
+      this._rimMesh.material.color.set(th * this._threat > 0.35 ? '#ffb300' : this._rimTarget);
     }
-    ctx.beginPath();
-    ctx.moveTo(r, 3.5 * K); ctx.arcTo(W - 3.5 * K, 3.5 * K, W - 3.5 * K, H, r);
-    ctx.arcTo(W - 3.5 * K, H - 3.5 * K, 0, H - 3.5 * K, r);
-    ctx.arcTo(3.5 * K, H - 3.5 * K, 3.5 * K, 0, r); ctx.arcTo(3.5 * K, 3.5 * K, W, 3.5 * K, r);
-    ctx.closePath();
-    ctx.stroke();
-
-    // Ripples and floating "+1"s are 3D objects now (_tickFx3D): animating them on this canvas
-    // forced a full redraw + texture upload every frame, which dropped frames on Quest.
-
-    // Dots
-    for (var i = 0; i < this.layout.count; i++) {
-      var pp = this._px(i);
-      var o = this.dispOwner[i];
-      var size = this._size[i];
-      var hovered = this._hover[0] === i || this._hover[1] === i;
-      var scale = hovered ? 1.2 : 1;
-      if (o === 0 || size <= 0.05) {
-        // Empty: 5% dot (15% on hover), tinted in the current player's colour, opacity 0.4
-        var er = 64 * (hovered ? 0.15 : 0.05) / 2 * K;
-        ctx.beginPath();
-        ctx.arc(pp.x, pp.y, Math.max(er, 1.6 * K), 0, Math.PI * 2);
-        ctx.fillStyle = rgba(this.turnColor, 0.4);
-        ctx.fill();
-        if (hovered) {
-          ctx.beginPath(); ctx.arc(pp.x, pp.y, 26 * K, 0, Math.PI * 2);
-          ctx.strokeStyle = rgba(this.turnColor, 0.5); ctx.lineWidth = 2 * K; ctx.stroke();
-        }
-        continue;
+    var cp = METERS_PER_PX / K, h;
+    for (h = 0; h < this._highlights.length; h++) {
+      var rg = this._hlRings[h];
+      if (!rg) {
+        rg = this._hlRings[h] = new THREE.Mesh(this._ovRingGeo, ovMat(1));
+        rg.renderOrder = OV_ORDER; rg.frustumCulled = false; this.root.add(rg);
       }
-      // Owned dots are 3D stacks now (_update3D); the canvas only keeps the hover ring
-      var col = this.colors[o] || this.colors[0];
-      var core = 64 * 0.16 * Math.max(0, size) / 2 * K * scale;
-      if (hovered) {
-        ctx.beginPath(); ctx.arc(pp.x, pp.y, Math.max(core + 6 * K, 26 * K), 0, Math.PI * 2);
-        ctx.strokeStyle = rgba(col, 0.6); ctx.lineWidth = 2 * K; ctx.stroke();
-      }
+      var pulse = 0.5 + 0.5 * Math.sin(now * 0.006 + h * 0.9), p = this._cellXY(this._highlights[h]);
+      rg.visible = true;
+      rg.position.set(p.x, p.y, OV_Z);
+      rg.scale.setScalar((29 + 4 * pulse) * K * cp * (26 / 26));
+      rg.material.color.set(this.turnColor); rg.material.opacity = 0.45 + 0.5 * pulse;
     }
-    // Tutorial "tap here" rings, pulsing in the current player's colour
-    for (var h = 0; h < this._highlights.length; h++) {
-      var hp = this._px(this._highlights[h]);
-      var pulse = 0.5 + 0.5 * Math.sin(now * 0.006 + h * 0.9);
-      ctx.beginPath(); ctx.arc(hp.x, hp.y, (29 + 4 * pulse) * K, 0, Math.PI * 2);
-      ctx.strokeStyle = rgba(this.turnColor, 0.45 + 0.5 * pulse); ctx.lineWidth = (2 + 1.5 * pulse) * K; ctx.stroke();
-    }
-    if (this._botChoice >= 0) {
-      var bp = this._px(this._botChoice);
-      ctx.beginPath(); ctx.arc(bp.x, bp.y, 30 * K, 0, Math.PI * 2);
-      ctx.setLineDash([6 * K, 5 * K]);
-      // In the moving bot's colour (it is that bot's turn); dark grey vanished on the dark field
-      ctx.strokeStyle = rgba(this.turnColor, 0.9); ctx.lineWidth = 2.5 * K; ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    this.tex.needsUpdate = true;
-    this._dirty = false;
-    this._lastCanvasDraw = now;
-    this._update3D();
+    for (; h < this._hlRings.length; h++) this._hlRings[h].visible = false;
   };
 
   // ── Picking ───────────────────────────────────────────────────────────
@@ -594,6 +700,7 @@
   };
 
   global.DotBoard = {
+    STACK_DEPTH: STACK_DEPTH,   // how far the dots stand out of the board (sheet dimmers go in front)
     View: View,
     COLORS: DEFAULT_COLORS,
     METERS_PER_PX: METERS_PER_PX,

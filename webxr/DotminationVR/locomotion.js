@@ -7,13 +7,18 @@
       speed: { type: 'number', default: 1.6 },
       snapDegrees: { type: 'number', default: 45 },
       snapDeadzone: { type: 'number', default: 0.7 },
-      moveDeadzone: { type: 'number', default: 0.15 }
+      moveDeadzone: { type: 'number', default: 0.15 },
+      // Right stick up / down raises / lowers you (e.g. seated); same range as the grab handles
+      liftSpeed: { type: 'number', default: 0.8 },
+      liftMin: { type: 'number', default: -0.6 },
+      liftMax: { type: 'number', default: 1.2 }
     },
 
     init: function () {
       this._lx = 0;
       this._ly = 0;
       this._rx = 0;
+      this._ry = 0;
       this._snapReady = true;
       this._fwd = new THREE.Vector3();
       this._right = new THREE.Vector3();
@@ -34,6 +39,7 @@
           self._ly = y;
         } else if (hand.id === 'rightHand') {
           self._rx = x;
+          self._ry = y;
         }
       };
       // Listen on scene + hands — laser/hand-controls can swallow scene bubbling
@@ -77,6 +83,25 @@
         var dist = this.data.speed * ms;
         this.el.object3D.position.addScaledVector(this._fwd, -dz * dist);
         this.el.object3D.position.addScaledVector(this._right, dx * dist);
+      }
+
+      // Floating-platform environments: keep the head inside the platform (stick and room-scale walking)
+      var maxR = window.DotPlatformRadius;
+      if (maxR > 0) {
+        cam.object3D.getWorldPosition(this._camAfter);
+        var hr = Math.sqrt(this._camAfter.x * this._camAfter.x + this._camAfter.z * this._camAfter.z);
+        if (hr > maxR) {
+          var k = (hr - maxR) / hr;
+          this.el.object3D.position.x -= this._camAfter.x * k;
+          this.el.object3D.position.z -= this._camAfter.z * k;
+        }
+      }
+
+      // Lift: mostly-vertical right stick (a turn flick doesn't also move you up or down)
+      if (Math.abs(this._ry) > 0.3 && Math.abs(this._ry) > Math.abs(this._rx) * 1.5) {
+        var lift = this._moveDeadened(-this._ry) * this.data.liftSpeed * ms;   // stick up = rise
+        var py = this.el.object3D.position.y + lift;
+        this.el.object3D.position.y = Math.min(this.data.liftMax, Math.max(this.data.liftMin, py));
       }
 
       if (Math.abs(this._rx) < this.data.snapDeadzone) {
