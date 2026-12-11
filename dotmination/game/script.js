@@ -378,7 +378,7 @@ function goSinglePlayer() {
 // Import Timer Utilities and getStageNumber
 import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStageNumber, recordMove, lastMoveMs, freezeTimerAtLastMove } from './modules/utils.js?v=2026112001';
 // Import Bot Logic
-import { getBotMove } from './modules/botLogic.js?v=2026112001';
+import { getBotMove, cancelBotChoice } from './modules/botLogic.js?v=20261211g';
 // Import Real-Time Resource Mode Module
 import * as rtrMode from './modules/realTimeResourceMode.js';
 
@@ -727,6 +727,7 @@ function nextPlayer() {
     if(delayedCall) {
       delayedCall.kill();
     }
+    cancelBotChoice();
     // Only schedule bot action if not in multiplayer and not in tutorial steps 1-4
     if (!isMultiplayer && !(tutorial.isTutorialActive() && window.tutorialStep < 5) && gameMode !== 'realTimeResource') { 
       console.log("Scheduling bot action. Difficulty:", botDifficulty);
@@ -743,7 +744,8 @@ function nextPlayer() {
       // The actual call to getBotMove, which will then internally call the appropriate bot action
       // Draggable.hitTest is passed directly as it's a global from a library
       // BOT_CONSTANTS.VISUAL_FEEDBACK_DELAY was 1000
-      delayedCall = gsap.delayedCall(1, getBotMove, [currentGameState, botDifficulty, recentBotMoves, Draggable.hitTest, 1000]);
+      // 0.1s to choose, then the dashed ring shows for 0.9s, then the tap. Same 1s think as before.
+      delayedCall = gsap.delayedCall(0.1, getBotMove, [currentGameState, botDifficulty, recentBotMoves, Draggable.hitTest, 900]);
     }
   }
   $(".field").addClass(currentPlayer);
@@ -1511,6 +1513,7 @@ function updatePlayerIcons() {
 }
 
 function startAnim() {
+  cancelBotChoice();
   moveAmount = 0;
   randomNumber = Math.floor(Math.random() * playerArray.length);
   // currentPlayer = "player--2"; // Original line, might need adjustment based on mode

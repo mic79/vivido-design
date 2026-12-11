@@ -792,6 +792,11 @@ footer .multiplayer {
   }
 }
 
+/* Same dashed ring, held on the dot the bot is about to tap. */
+.dot.bot-choice::after {
+  opacity: 0.9;
+}
+
 .field.animating .dot {
   transition: none;
 }

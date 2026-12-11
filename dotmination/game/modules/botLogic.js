@@ -12,12 +12,30 @@ const BOT_CONSTANTS = {
     // VISUAL_FEEDBACK_DELAY: 1000 // This will be passed in gameState
 };
 
-// --- Utility Functions ---
-function visualFeedback(dot, delay) {
-    if (dot && dot.length) {
-        dot.addClass("bot-choice");
-        setTimeout(() => dot.removeClass("bot-choice"), delay);
+// Dashed ring on the dot the bot is about to tap, then the tap.
+// DotminationVR shows that ring for the last 900ms of its 1s think, and clears it as it clicks.
+let botClickTimer = null;
+
+export function cancelBotChoice() {
+    if (botClickTimer) {
+        clearTimeout(botClickTimer);
+        botClickTimer = null;
     }
+    $(".dot").removeClass("bot-choice");
+}
+
+function visualFeedback(dot, delay) {
+    cancelBotChoice();
+    if (!dot || !dot.length) return;
+    dot.addClass("bot-choice");
+    const wait = Math.max(0, delay || 0);
+    botClickTimer = setTimeout(() => {
+        botClickTimer = null;
+        dot.removeClass("bot-choice");
+        // A new game or the player's turn may have started while the ring was showing.
+        if (!$(".field").hasClass("player--1") || dot.hasClass("player--2")) return;
+        dot.click();
+    }, wait);
 }
 
 // --- Bot Action: Random ---
@@ -87,7 +105,6 @@ function botActionRandom(gameState) {
 
     if (chosenDot && chosenDot.length) {
         visualFeedback(chosenDot, gameState.visualFeedbackDelay);
-        chosenDot.click();
     } else {
         console.log("Bot (Random): Failed to choose any dot.");
     }
@@ -198,8 +215,6 @@ function tryStage5Hits(smarterGameState) {
                  // So, the bot clicks ITS OWN S5 dot (lvl5[i])
                 console.log("Bot (Smart) trying S5 direct explosion: Clicking its own S5 dot at index " + p1Dot.data("index") + " to affect opponent S5 dot at " + p2Dot.data("index"));
                 visualFeedback(p1Dot, smarterGameState.visualFeedbackDelay);
-                // updateRecentMoves is managed by getBotMove after a choice is made
-                p1Dot.click();
                 return true; 
             }
         }
@@ -214,8 +229,6 @@ function executeViableMove(viableTargets, smarterGameState) {
     const choice = viableTargets[0].dot;
     logBotChoice(choice, viableTargets[0]);
     visualFeedback(choice, smarterGameState.visualFeedbackDelay);
-    // updateRecentMoves is managed by getBotMove
-    choice.click();
     return true;
 }
 
@@ -264,8 +277,6 @@ function executeFallbackStrategy(smarterGameState) {
         console.log("Bot (Smart) fell back to dot " + choice.attr("data-index") +
                     " (Disrupt: " + choiceData.disrupt + ", Chain: " + choiceData.chain + ")");
         visualFeedback(choice, smarterGameState.visualFeedbackDelay);
-        // updateRecentMoves is managed by getBotMove
-        choice.click();
         return true;
     }
     return false;
@@ -285,8 +296,6 @@ function executeRandomMove(smarterGameState) {
 
     console.log("Bot (Smart) fell back to random dot " + randomDot.attr("data-index"));
     visualFeedback(randomDot, smarterGameState.visualFeedbackDelay);
-    // updateRecentMoves is managed by getBotMove
-    randomDot.click();
 }
 
 function botActionSmarter(smarterGameState) {
@@ -407,9 +416,8 @@ function botActionHardest(hardestGameState) {
 
     if (chosenDot && chosenDot.length) {
         console.log("Bot (Hardest) choosing dot at index:", chosenDot.attr("data-index"));
-        visualFeedback(chosenDot, hardestGameState.visualFeedbackDelay);
         updateRecentMoves(chosenDot.attr("data-index"), hardestGameState);
-        chosenDot.click();
+        visualFeedback(chosenDot, hardestGameState.visualFeedbackDelay);
     } else {
         console.log("Bot (Hardest): Failed to choose any dot.");
         updateRecentMoves(null, hardestGameState, true); 
