@@ -28,7 +28,9 @@
   var PROGRESS_KEY = 'dotminationvr-progress';
   var MAX_LEVEL = 200;
 
-  var BG_KEY = 'dotminationvr-background';   // 'basic' (default: steadiest frame rate) | '3d'
+  var BG_KEY = 'dotminationvr-background';   // 'city' (default) | 'basic' (steadiest frame rate) | 'mountains' | 'deepsea'
+                                             // (older builds stored '3d', which meant the city)
+  var BG_IDS = ['basic', 'city', 'mountains', 'deepsea'];
 
   function otherSide(side) { return side === 'blue' ? 'red' : 'blue'; }
 
@@ -37,7 +39,9 @@
     try {
       var q = new URLSearchParams(global.location.search).get('env');
       if (q) return q !== 'void';
-      return global.localStorage.getItem(BG_KEY) === '3d';
+      var s = global.localStorage.getItem(BG_KEY);
+      if (!s) return true;                       // nothing chosen yet: the city (DotEnvironments.choice() falls back to it)
+      return s === '3d' || (BG_IDS.indexOf(s) > 0);
     } catch (e) { return false; }
   }
 
@@ -3233,7 +3237,10 @@
       this._envRoot = root;
       this._envOn = bg3dPref();
       if (global.DotEnvironments && this._envOn) {
-        try { this._envGroup = global.DotEnvironments.buildObservatory(root, sceneEl); } catch (e) { console.warn('[env] observatory failed', e); }
+        try {
+          this._envId = global.DotEnvironments.choice ? global.DotEnvironments.choice() : 'city';
+          this._envGroup = global.DotEnvironments.buildObservatory(root, sceneEl);
+        } catch (e) { console.warn('[env] observatory failed', e); }
         if (this._envGroup) { horizon.visible = false; haze.visible = false; }
       }
 
@@ -3266,13 +3273,54 @@
       return !!(this._envGroup && this._envOn);
     },
 
+    /** Which background is shown: 'basic' (plain arena), 'city', 'mountains' or 'deepsea'. */
+    getBackground: function () {
+      return this.isBackground3d() ? (this._envId || 'city') : 'basic';
+    },
+
+    /**
+     * Show one background (Menu → SETTINGS → BACKGROUND page); remembered. Only the chosen scene is loaded: switching
+     * between 3D scenes takes the old one down and frees its textures before the new one is built.
+     */
+    setBackground: function (id) {
+      if (BG_IDS.indexOf(id) < 0) return this.getBackground();
+      if (id === 'basic') { this.setBackground3d(false); return 'basic'; }
+      if (global.DotEnvironments) global.DotEnvironments.selected = id;
+      if (this._envGroup && this._envId !== id) this._disposeEnv();
+      this._envId = id;
+      this.setBackground3d(true);
+      return this.getBackground();
+    },
+
+    _disposeEnv: function () {
+      var g = this._envGroup;
+      if (!g) return;
+      if (g.userData.setActive) { try { g.userData.setActive(false); } catch (e) { /* ignore */ } }
+      if (g.parent) g.parent.remove(g);
+      var seen = new Set();
+      function freeTex(v) { if (v && v.isTexture && !seen.has(v)) { seen.add(v); v.dispose(); } }
+      g.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        var mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+        mats.forEach(function (m) {
+          Object.keys(m).forEach(function (k) { freeTex(m[k]); });
+          if (m.uniforms) Object.keys(m.uniforms).forEach(function (k) { freeTex(m.uniforms[k] && m.uniforms[k].value); });
+          m.dispose();
+        });
+      });
+      this._envGroup = null;
+    },
+
     /** Switch between the 3D background and the plain arena (cheaper on Quest); remembered. */
     setBackground3d: function (on) {
       on = !!on;
-      try { localStorage.setItem(BG_KEY, on ? '3d' : 'basic'); } catch (e) { /* private mode */ }
       if (on && !this._envGroup && global.DotEnvironments && this._envRoot) {
-        try { this._envGroup = global.DotEnvironments.buildObservatory(this._envRoot, this.el.sceneEl); } catch (e) { console.warn('[env] build failed', e); }
+        try {
+          if (!this._envId) this._envId = global.DotEnvironments.choice ? global.DotEnvironments.choice() : 'city';
+          this._envGroup = global.DotEnvironments.buildObservatory(this._envRoot, this.el.sceneEl);
+        } catch (e) { console.warn('[env] build failed', e); }
       }
+      try { localStorage.setItem(BG_KEY, on ? (this._envId || 'city') : 'basic'); } catch (e) { /* private mode */ }
       this._envOn = on;
       if (this._envGroup && this._envGroup.userData.setActive) this._envGroup.userData.setActive(on);
       this.applyPassthroughVisuals(!!(global.StacksPassthrough && global.StacksPassthrough.enabled));

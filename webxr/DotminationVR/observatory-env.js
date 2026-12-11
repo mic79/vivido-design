@@ -7,10 +7,15 @@
 (function (global) {
   'use strict';
 
+  // Which 3D background to build: the one just picked in the menu (BACKGROUND page), else ?env=, else the one remembered
+  // in localStorage (dot-game.js BG_KEY; the old value '3d' meant the city), else the city.
   function choice() {
+    if (global.DotEnvironments && global.DotEnvironments.selected) return global.DotEnvironments.selected;
     try {
       var q = new URLSearchParams(location.search).get('env');
       if (q) return q;
+      var s = localStorage.getItem('dotminationvr-background');
+      if (s && s !== 'basic' && s !== '3d') return s;
     } catch (e) { /* ignore */ }
     return 'city';
   }
@@ -420,6 +425,8 @@
   function buildObservatory(root, sceneEl) {
     if (choice() === 'void') return null;
     if ((choice() === 'city' || choice() === 'neon') && global.DotEnvironments.buildNeon) return global.DotEnvironments.buildNeon(root, sceneEl);
+    if (choice() === 'mountains' && global.DotEnvironments.buildMountains) return global.DotEnvironments.buildMountains(root, sceneEl);
+    if (choice() === 'deepsea' && global.DotEnvironments.buildDeepSea) return global.DotEnvironments.buildDeepSea(root, sceneEl);
     var renderer = sceneEl && sceneEl.renderer;
     var grp = new THREE.Group(); grp.name = 'env-observatory';
     root.add(grp);

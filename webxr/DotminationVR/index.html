@@ -12,7 +12,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <!-- Bump this whenever shipping a visible build (also bump script ?v= below).
        Meta name kept from StacksVR so the shared modules read window.STACKS_VERSION. -->
-  <meta name="stacks-version" content="0.2.39" />
+  <meta name="stacks-version" content="0.2.40" />
   <title>DotminationVR</title>
   <!-- Installable web app; also the base of the Meta Quest store package (Bubblewrap / TWA) -->
   <link rel="manifest" href="manifest.webmanifest" />
@@ -47,21 +47,24 @@
   <!-- Shared with StacksVR (copied; only namespacing/labels changed) -->
     <script src="stats.js?v=20"></script>
   <script src="modes.js?v=20"></script>
-  <script src="lobby.js?v=20"></script>
+  <script src="lobby.js?v=22"></script>
   <script src="match-replay.js?v=20"></script>
   <script src="stacks-audio.js?v=27"></script>
-  <script src="game-menu.js?v=47"></script>
+  <script src="game-menu.js?v=50"></script>
   <script src="mixamo-body.js?v=27"></script>
   <script src="locomotion.js?v=22"></script>
   <script src="hand-input.js?v=16"></script>
   <script src="vivido-hub.js?v=3"></script>
   <!-- Match component (StacksVR stacks-game.js structure, Dotmination gameplay) -->
-  <script src="observatory-env.js?v=2"></script>
+  <script src="observatory-env.js?v=5"></script>
   <script src="neon-env.js?v=18"></script>
-  <script src="dot-game.js?v=53"></script>
+  <script src="mountain-env.js?v=10"></script>
+  <script src="deepsea-env.js?v=25"></script>
+  <script src="dot-game.js?v=55"></script>
   <script src="dot-ui.js?v=37"></script>
   <script src="dot-player.js?v=13"></script>
-  <script src="dot-start.js?v=7"></script>
+  <script src="dot-start.js?v=8"></script>
+  <script src="bg-transition.js?v=4"></script>
   <script src="flat-compat.js?v=24"></script>
   <script src="mobile-spectator.js?v=20"></script>
 
@@ -846,15 +849,11 @@
                 <a-circle data-swatch="#af5160" radius="0.012" color="#af5160" position="0.013 0 0.006" material="shader: flat"></a-circle>
               </a-entity>
               <a-text value="BACKGROUND" position="-0.28 -0.013 0" align="left" width="0.30" color="#ffffff"></a-text>
-              <a-entity class="menu-btn clickable" data-action="bg-basic" id="menu-bg-basic" position="0.0975 -0.013 0"
-                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
+              <!-- BACKGROUND: shows the current one; opens the BACKGROUND page with a card per scene -->
+              <a-entity class="menu-btn clickable" data-action="backgrounds" id="menu-bg-open" position="0.1725 -0.013 0"
+                geometry="primitive: box; width: 0.291; height: 0.05; depth: 0.008"
                 material="color: #3b6161; shader: flat">
-                <a-text id="menu-bg-basic-text" value="BASIC" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
-              </a-entity>
-              <a-entity class="menu-btn clickable" data-action="bg-3d" id="menu-bg-3d" position="0.2475 -0.013 0"
-                geometry="primitive: box; width: 0.141; height: 0.05; depth: 0.008"
-                material="color: #3b6161; shader: flat">
-                <a-text id="menu-bg-3d-text" value="3D CITY" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
+                <a-text id="menu-bg-current" value="BASIC  >" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
               <a-text value="Basic runs smoothest on Quest" position="-0.28 -0.032 0" align="left" width="0.235" color="#8fa6a6"></a-text>
               <!-- CHAINS: how explosions spread. RIPPLE = ring by ring (new), CLASSIC = one dot at a time (original) -->
@@ -899,6 +898,41 @@
                 <a-text value="OFF" align="center" width="0.3" color="#ffffff" position="0 0 0.006"></a-text>
               </a-entity>
               <a-entity class="menu-btn clickable" data-action="settings-back" id="menu-settings-back" position="0 -0.243 0"
+                geometry="primitive: box; width: 0.2; height: 0.045; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-text value="BACK" align="center" width="0.36" color="#ffffff" position="0 0 0.006"></a-text>
+              </a-entity>
+            </a-entity>
+
+            <!-- BACKGROUND page (SETTINGS → BACKGROUND): one card per scene, with a still from the game -->
+            <a-entity id="menu-backgrounds-section" visible="false" position="0 0.02 0.002">
+              <a-text value="BACKGROUND" position="-0.28 0.088 0" align="left" width="0.30" color="#12DACE"></a-text>
+              <a-text value="Basic runs smoothest on Quest" position="0.28 0.088 0" align="right" width="0.235" color="#8fa6a6"></a-text>
+              <a-entity class="menu-btn clickable" data-action="bg-pick-basic" id="menu-bg-card-basic" position="-0.145 0.005 0"
+                geometry="primitive: box; width: 0.27; height: 0.128; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-image src="assets/backgrounds/basic.jpg" width="0.254" height="0.088" position="0 0.012 0.0045"></a-image>
+                <a-text value="BASIC" align="center" width="0.3" color="#ffffff" position="0 -0.047 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="bg-pick-city" id="menu-bg-card-city" position="0.145 0.005 0"
+                geometry="primitive: box; width: 0.27; height: 0.128; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-image src="assets/backgrounds/city.jpg" width="0.254" height="0.088" position="0 0.012 0.0045"></a-image>
+                <a-text value="NEON CITY" align="center" width="0.3" color="#ffffff" position="0 -0.047 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="bg-pick-mountains" id="menu-bg-card-mountains" position="-0.145 -0.135 0"
+                geometry="primitive: box; width: 0.27; height: 0.128; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-image src="assets/backgrounds/mountains.jpg" width="0.254" height="0.088" position="0 0.012 0.0045"></a-image>
+                <a-text value="MOUNTAINS" align="center" width="0.3" color="#ffffff" position="0 -0.047 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="bg-pick-deepsea" id="menu-bg-card-deepsea" position="0.145 -0.135 0"
+                geometry="primitive: box; width: 0.27; height: 0.128; depth: 0.008"
+                material="color: #3b6161; shader: flat">
+                <a-image src="assets/backgrounds/deepsea.jpg?v=3" width="0.254" height="0.088" position="0 0.012 0.0045"></a-image>
+                <a-text value="DEEP SEA" align="center" width="0.3" color="#ffffff" position="0 -0.047 0.006"></a-text>
+              </a-entity>
+              <a-entity class="menu-btn clickable" data-action="backgrounds-back" id="menu-backgrounds-back" position="0 -0.243 0"
                 geometry="primitive: box; width: 0.2; height: 0.045; depth: 0.008"
                 material="color: #3b6161; shader: flat">
                 <a-text value="BACK" align="center" width="0.36" color="#ffffff" position="0 0 0.006"></a-text>

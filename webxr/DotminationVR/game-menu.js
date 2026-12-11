@@ -1095,6 +1095,24 @@
           this.menuMode = 'single';
           this.refreshLobbyUI();
           break;
+        case 'backgrounds':
+          // BACKGROUND page: a card per scene (too many for a row on SETTINGS)
+          this.menuMode = 'backgrounds';
+          this.refreshLobbyUI();
+          break;
+        case 'backgrounds-back':
+          this.menuMode = 'settings';
+          this.refreshLobbyUI();
+          break;
+        case 'bg-pick-basic':
+        case 'bg-pick-city':
+        case 'bg-pick-mountains':
+        case 'bg-pick-deepsea':
+          // through the veil transition (bg-transition.js) when it is loaded, else at once
+          if (comp && comp.transitionBackground) comp.transitionBackground(action.slice(8));
+          else if (comp && comp.setBackground) comp.setBackground(action.slice(8));
+          this._setBackgroundButton();
+          break;
         case 'bg-basic':
         case 'bg-3d':
         case 'toggle-background':
@@ -1480,12 +1498,16 @@
       if (txt) txt.setAttribute('value', on ? 'MUSIC' : 'MUTED');
     },
 
-    // SETTINGS → BACKGROUND: the chosen one is filled, the other plain (like SINGLE / MULTI)
+    // SETTINGS → BACKGROUND shows the current scene; on the BACKGROUND page the chosen card is filled, the others plain
     _setBackgroundButton: function () {
       var gm = document.querySelector('[dot-game]');
       var comp = gm && gm.components && gm.components['dot-game'];
-      var on = !!(comp && comp.isBackground3d && comp.isBackground3d());
-      [['menu-bg-basic', !on], ['menu-bg-3d', on]].forEach(function (p) {
+      var cur = comp && comp._bgTarget ? comp._bgTarget : comp && comp.getBackground ? comp.getBackground()
+        : (comp && comp.isBackground3d && comp.isBackground3d() ? 'city' : 'basic');
+      var NAMES = { basic: 'BASIC', city: 'NEON CITY', mountains: 'MOUNTAINS', deepsea: 'DEEP SEA' };
+      var curTxt = document.getElementById('menu-bg-current');
+      if (curTxt) curTxt.setAttribute('value', (NAMES[cur] || String(cur).toUpperCase()) + '  >');
+      ['basic', 'city', 'mountains', 'deepsea'].map(function (id) { return ['menu-bg-card-' + id, id === cur]; }).forEach(function (p) {
         var btn = document.getElementById(p[0]);
         if (!btn) return;
         var color = p[1] ? themeYou() : '#3b6161';
@@ -1653,7 +1675,7 @@
       var ge = document.querySelector('[dot-game]');
       var comp = ge && ge.components && ge.components['dot-game'];
       var restart = !!(playing && canControl && comp && comp.canRestartMatch && comp.canRestartMatch()) &&
-        this.menuMode !== 'stats' && this.menuMode !== 'settings';   // START is hidden on those pages too
+        this.menuMode !== 'stats' && this.menuMode !== 'settings' && this.menuMode !== 'backgrounds';   // START is hidden on those pages too
       if (rs) {
         rs.setAttribute('visible', restart);
         if (rs.object3D) rs.object3D.visible = restart;
@@ -1786,14 +1808,17 @@
           joinTxt.setAttribute('color', inQ ? '#b4c8c8' : '#ffffff');
         }
       }
+      // LEAVE also frees a seat kept after the match (1–2 players stay seated without queueing)
+      var mpL = (ls && ls.matchPlayers) || {};
+      var canLeave = inQ || (!!myId && (mpL.blue === myId || mpL.red === myId));
       if (leaveBtn) {
-        var lc = inQ ? '#a93226' : '#3a2222';
+        var lc = canLeave ? '#a93226' : '#3a2222';
         leaveBtn.setAttribute('material', 'color', lc);
         leaveBtn.dataset.baseColor = lc;
         leaveBtn.dataset.hoverColor = lightenHex(lc, 0.42);
         if (leaveTxt) {
           leaveTxt.setAttribute('value', 'LEAVE');
-          leaveTxt.setAttribute('color', inQ ? '#ffffff' : '#886666');
+          leaveTxt.setAttribute('color', canLeave ? '#ffffff' : '#886666');
         }
       }
     },
@@ -1856,17 +1881,20 @@
     refreshLobbyUI: function () {
       var multi = this.menuMode === 'multi';
       var stats = this.menuMode === 'stats';
+      var bgs = this.menuMode === 'backgrounds';
       var settings = this.menuMode === 'settings';
-      if (this.singleSection) this.singleSection.setAttribute('visible', !multi && !stats && !settings);
+      if (this.singleSection) this.singleSection.setAttribute('visible', !multi && !stats && !settings && !bgs);
       if (this.lobbySection) this.lobbySection.setAttribute('visible', multi);
       if (this.statsSection) this.statsSection.setAttribute('visible', stats);
       var setSec = document.getElementById('menu-settings-section');
       if (setSec) setSec.setAttribute('visible', settings);
+      var bgSec = document.getElementById('menu-backgrounds-section');
+      if (bgSec) bgSec.setAttribute('visible', bgs);
       this._refreshQueuePanel();
       var startBtn = document.getElementById('menu-start-match');
-      if (startBtn) startBtn.setAttribute('visible', !stats && !settings);
+      if (startBtn) startBtn.setAttribute('visible', !stats && !settings && !bgs);
       var startGlow = document.getElementById('menu-start-glow');
-      if (startGlow) startGlow.setAttribute('visible', !stats && !settings);
+      if (startGlow) startGlow.setAttribute('visible', !stats && !settings && !bgs);
       this._setTabColors();
       this._setLobbyLabel();
       this._setStartButton();

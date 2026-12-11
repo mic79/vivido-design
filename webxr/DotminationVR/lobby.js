@@ -373,6 +373,23 @@
     return { players: ids, ready: ready, allReady: ready.length === ids.length };
   }
 
+  /**
+   * Seats kept after a match (1–2 VR players, see endLobbyMatch) open up once a 3rd VR player wants
+   * to play: whoever sits there without being queued goes back to a spectator spot.
+   */
+  function releaseIdleSeats() {
+    var ls = Lobby.lobbyState;
+    if (!ls || ls.matchState === 'PLAYING') return;
+    if (vrPlayerIds().length <= REMATCH_MAX_VR) return;
+    var mp = ls.matchPlayers || {}, q = ls.queue || [];
+    ['blue', 'red'].forEach(function (side) {
+      var id = mp[side];
+      if (!id || id === '__BOT__' || q.indexOf(id) >= 0) return;
+      mp[side] = null;
+      assignSpectatorSlot(id);
+    });
+  }
+
   /** Host: everyone (1–2 VR players) said Play again → start right away. */
   function maybeAutoStartRematch() {
     if (!Lobby.isHost) return false;
@@ -407,6 +424,7 @@
       if (Lobby.lobbyState.queue.indexOf(playerId) < 0) {
         Lobby.lobbyState.queue.push(playerId);
       }
+      releaseIdleSeats();
       tryAssignMatchPlayers();
       if (maybeAutoStartRematch()) return;
     } else if (action === 'leave') {
@@ -433,13 +451,17 @@
     pruneDisconnectedPlayers();
 
     var live = livePlayerIds();
-    // Rebuild seats from LIVE queue only. Stale seat holders (ghost peer ids that
+    // Rebuild seats from LIVE players only (the queue, plus seats kept from the last match). Stale seat
+    // holders (ghost peer ids that
     // somehow survived prune) must never block red or force a fake bot match.
     Lobby.lobbyState.queue = (Lobby.lobbyState.queue || []).filter(function (id) {
       return !!live[id];
     });
-    Lobby.lobbyState.matchPlayers.blue = null;
-    Lobby.lobbyState.matchPlayers.red = null;
+    // Players still sitting in a seat kept from the last match (1–2 VR players) play again on the
+    // same side without having to queue; everyone else comes from the queue.
+    var keptBlue = Lobby.lobbyState.matchPlayers.blue, keptRed = Lobby.lobbyState.matchPlayers.red;
+    Lobby.lobbyState.matchPlayers.blue = keptBlue && keptBlue !== '__BOT__' && live[keptBlue] ? keptBlue : null;
+    Lobby.lobbyState.matchPlayers.red = keptRed && keptRed !== '__BOT__' && live[keptRed] ? keptRed : null;
 
     var mp = Lobby.lobbyState.matchPlayers;
     var hostId = Lobby.myPlayerId;
@@ -554,17 +576,25 @@
     // Clear bot placeholder so next human can take red
     if (oldRed === '__BOT__') Lobby.lobbyState.matchPlayers.red = null;
 
-    // After match, seated players go back to spectator unless still in queue
+    // One or two VR players in the lobby: nobody is waiting to swap in, so the players simply stay
+    // in their seats (alone vs the bot too). They leave a seat themselves (LEAVE), and a 3rd player
+    // joining the queue frees the idle seats (releaseIdleSeats). With more players, seated players go
+    // back to spectator unless still in queue, and the queue fills the seats.
+    var keepSeats = vrPlayerIds().length <= REMATCH_MAX_VR;
+    var live = livePlayerIds();
+    function stays(id) { return keepSeats && !!id && id !== '__BOT__' && !!live[id]; }
     function park(id) {
-      if (!id || id === '__BOT__') return;
+      if (!id || id === '__BOT__' || stays(id)) return;
       if (Lobby.lobbyState.queue.indexOf(id) < 0) assignSpectatorSlot(id);
     }
     park(oldBlue);
-    if (oldRed && oldRed !== '__BOT__') park(oldRed);
+    park(oldRed);
 
-    // Re-seat from queue
-    Lobby.lobbyState.matchPlayers.blue = null;
-    if (Lobby.lobbyState.matchPlayers.red !== '__BOT__') Lobby.lobbyState.matchPlayers.red = null;
+    // Re-seat: kept players stay where they were, the queue fills the rest
+    Lobby.lobbyState.matchPlayers.blue = stays(oldBlue) ? oldBlue : null;
+    Lobby.lobbyState.matchPlayers.red = stays(oldRed) ? oldRed : null;
+    if (stays(oldBlue)) clearSpectatorSlot(oldBlue);
+    if (stays(oldRed)) clearSpectatorSlot(oldRed);
     tryAssignMatchPlayers();
 
     var endMsg = {

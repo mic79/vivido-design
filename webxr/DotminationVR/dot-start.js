@@ -43,11 +43,13 @@
     return v.z >= p.z ? 1 : -1;
   };
 
-  // Just under the board, on your side
+  // Just under the board, on your side. Measured from the board's own panel only: the board group also holds the burst
+  // rings and 3D dot meshes, whose bounds reach far below the board while they play (that dropped the pill to the floor).
   C._footPos = function (side) {
-    var root = this.boards.shared.view.root;
+    var view = this.boards.shared.view;
+    var root = view.root;
     var p = root.getWorldPosition(new THREE.Vector3());
-    var box = new THREE.Box3().setFromObject(root);
+    var box = new THREE.Box3().setFromObject(view.panel || root);
     var y = isFinite(box.min.y) ? box.min.y - FOOT_H / 2 - 0.015 : p.y - 0.55;
     return { x: p.x, y: y, z: p.z + side * 0.13 };
   };
