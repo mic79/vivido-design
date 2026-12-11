@@ -214,10 +214,53 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # actions/deploy-pages refuses to wait more than 10 minutes and then
+      # cancels a deployment that is still copying. This site is close to
+      # 1 GB, so that copy often needs longer. Wait here instead, and do
+      # not cancel it.
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/github-script@v7
         with:
-          # The slim site is under the 1 GB cap, but copying it to Pages
-          # takes longer than the action's 10 minute default. Giving up
-          # cancels a deployment that is still syncing.
-          timeout: 1800000
+          script: |
+            const idToken = await core.getIDToken()
+            const listed = await github.rest.actions.listWorkflowRunArtifacts({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.runId
+            })
+            const artifact = listed.data.artifacts.find(a => a.name === 'github-pages' && !a.expired)
+            if (!artifact) {
+              core.setFailed('No github-pages artifact on this run.')
+              return
+            }
+            core.info(`Deploying artifact ${artifact.id} (${artifact.size_in_bytes} bytes)`)
+            const created = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              artifact_id: artifact.id,
+              pages_build_version: context.sha,
+              oidc_token: idToken
+            })
+            const deploymentId = created.data.id || String(created.data.status_url).split('/').pop()
+            core.info(`Created deployment ${deploymentId}`)
+            const stop = ['deployment_failed', 'deployment_perms_error', 'deployment_content_failed', 'deployment_cancelled', 'deployment_lost']
+            const deadline = Date.now() + 30 * 60 * 1000
+            while (Date.now() < deadline) {
+              await new Promise(resolve => setTimeout(resolve, 10000))
+              const report = await github.request('GET /repos/{owner}/{repo}/pages/deployments/{deploymentId}', {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                deploymentId
+              })
+              const status = report.data.status
+              core.info('Current status: ' + status)
+              if (status === 'succeed') {
+                if (report.data.page_url) core.setOutput('page_url', report.data.page_url)
+                return
+              }
+              if (stop.includes(status)) {
+                core.setFailed('Pages deployment ' + status)
+                return
+              }
+            }
+            core.setFailed('Pages was still copying after 30 minutes. The deployment was left running.')
