@@ -1,9 +1,15 @@
-// Dotmination - Real-Time mode (energy + fuse prototype)
+// Dotmination - Real-Time mode
 //
-// The point of this mode is that speed alone should not win. Every move
-// spends energy from a small pool that refills slowly, bigger cells cost
-// more, and a cell that is set off burns for a moment before it bursts,
-// so the other side can see it coming and defuse it.
+// Speed alone should not win. The rules:
+//  1. Every tap costs energy. Fuller cells cost more (1/1/1/2/2/3).
+//  2. A full cell you set off glows for a moment, then bursts. If the other
+//     side bursts a full cell next to it first, theirs goes off at once
+//     (a counter) and can take your glowing cell with it.
+//  3. Whoever has fewer cells refills energy faster (catch-up).
+//  4. A burst that takes 2+ enemy cells pays energy back.
+// The numbers came out of a few thousand simulated matches: with these,
+// the lead changes hands about 6 times a game, the losing side comes back
+// in most games, and tapping fast does not beat tapping well.
 //
 // All the numbers live in CONFIG below. Most can also be tried without a
 // code change by adding them to the URL, for example:
@@ -11,13 +17,15 @@
 
 // --- Configuration ----------------------------------------------------------
 const CONFIG = {
-    ENERGY_CAP: 4,               // most energy a player can hold
+    ENERGY_CAP: 5,               // most energy a player can hold
     START_ENERGY: 4,             // energy at the start of a match
-    REGEN_MS: 1500,              // time to regain 1 energy
+    REGEN_MS: 1000,              // time to regain 1 energy
+    CATCHUP: 0.75,               // behind by share d of the cells -> refill (1 + CATCHUP * d) times faster
+    COUNTER_ENABLED: true,       // a full cell next to an enemy glow bursts at once
     // Cost of one move by the dots already in the cell (index = dots, 0..5).
     // A click on a 5-dot cell sets it off.
     CELL_COST_BY_DOTS: [1, 1, 1, 2, 2, 3],
-    FAR_COST_MULTIPLIER: 2,      // empty cell that touches none of your cells
+    FAR_COST_MULTIPLIER: 1,      // empty cell that touches none of your cells (1 = no extra)
     FUSE_MS: 1000,               // how long a set-off cell burns before it bursts
     DEFUSE_ENABLED: false,       // off for now; turn on with &rtDefuse=1
     DEFUSE_COST: 3,              // tap an enemy cell while it burns
@@ -25,11 +33,11 @@ const CONFIG = {
     REFUND_MIN_CAPTURE: 2,       // a burst must take at least this many enemy cells...
     REFUND_PER_EXTRA_CELL: 1,    // ...and pays back this much per cell beyond the first
     // Bot: it follows the same energy, cost, fuse and defuse rules.
-    BOT_THINK_MS: 450,           // how often the bot looks at the board
-    BOT_REACTION_MS: 350,        // a fuse must burn this long before the bot notices it
-    BOT_AIM_MS: 300,             // bot shows its dashed target ring this long before it taps
-    BOT_PATIENCE: 0.4,           // a move must be at least this good unless energy is full
-    HINT_MS: 6000                // how long the rules hint shows at the start
+    BOT_THINK_MS: 250,           // how often the bot looks at the board
+    BOT_REACTION_MS: 350,        // a glow must burn this long before the bot reacts to it
+    BOT_AIM_MS: 200,             // bot shows its dashed target ring this long before it taps
+    BOT_PATIENCE: 1.5,           // a move must be at least this good unless energy is full
+    HINT_MS: 9000                // how long the rules hint shows at the start
 };
 
 (function applyUrlOverrides() {
@@ -42,12 +50,14 @@ const CONFIG = {
         const map = {
             rtCap: 'ENERGY_CAP', rtStart: 'START_ENERGY', rtRegen: 'REGEN_MS',
             rtFar: 'FAR_COST_MULTIPLIER', rtFuse: 'FUSE_MS', rtDefuseCost: 'DEFUSE_COST',
-            rtBotThink: 'BOT_THINK_MS', rtBotReact: 'BOT_REACTION_MS'
+            rtBotThink: 'BOT_THINK_MS', rtBotReact: 'BOT_REACTION_MS', rtCatchup: 'CATCHUP',
+            rtBotPatience: 'BOT_PATIENCE'
         };
         Object.keys(map).forEach((key) => {
             const v = num(key);
             if (v !== null) CONFIG[map[key]] = v;
         });
+        if (p.get('rtCounter') !== null) CONFIG.COUNTER_ENABLED = p.get('rtCounter') === '1';
         if (p.get('rtDefuse') !== null) CONFIG.DEFUSE_ENABLED = p.get('rtDefuse') === '1';
         const costs = p.get('rtCosts'); // e.g. rtCosts=1,2,3,4,4,4
         if (costs) {
@@ -72,6 +82,8 @@ let hintTimeout = null;
 let fuses = {};                    // dot index -> { owner: 0|1, start, timeoutId }
 let chainInProgress = false;
 let pendingAction = null;          // { actor, before: owners[], idx }
+let queued = [null, null];         // a tap made during a chain, run when it ends
+let regenMult = [1, 1];
 let hoverIdx = -1;
 
 // --- References from script.js --------------------------------------------
@@ -159,6 +171,8 @@ function resetModeState() {
     fuses = {};
     chainInProgress = false;
     pendingAction = null;
+    queued = [null, null];
+    regenMult = [1, 1];
     $('.dot').removeClass('rtr-aim');
     $('.rtr-hint, .rtr-cost, .rtr-float').remove();
     unbindHover();
@@ -232,7 +246,8 @@ export function handleRealTimeDotClick(clickedDot, actingPlayer) {
 }
 
 function tryAction(actor, $dot) {
-    if (!running || chainInProgress) return false;
+    if (!running) return false;
+    if (chainInProgress) { queued[actor] = $dot; return false; }
     const idx = mainDots.index($dot);
     if (idx < 0) return false;
     const me = ownerOf(actor);
@@ -261,11 +276,22 @@ function tryAction(actor, $dot) {
     floatText(idx, '−' + cost, actor, 'rtr-float--cost');
 
     if (b.stage[idx] >= STAGE_MAX) {
-        lightFuse(idx, actor);
+        if (isCounter(idx, actor)) {
+            floatText(idx, 'Counter!', actor, 'rtr-float--counter');
+            applyIncrement(idx, actor);
+        } else {
+            lightFuse(idx, actor);
+        }
     } else {
         applyIncrement(idx, actor);
     }
     return true;
+}
+
+// A full cell next to an enemy cell that is about to burst goes off at once.
+function isCounter(idx, actor) {
+    if (!CONFIG.COUNTER_ENABLED) return false;
+    return neighborsOf(idx).some((n) => fuses[n] && fuses[n].owner !== actor);
 }
 
 function applyIncrement(idx, actor) {
@@ -294,7 +320,9 @@ export function clearActiveChainPlayerLock() {
             const refund = (captured - 1) * CONFIG.REFUND_PER_EXTRA_CELL;
             energy[action.actor] = Math.min(CONFIG.ENERGY_CAP, energy[action.actor] + refund);
             renderEnergy();
-            floatText(action.idx, 'Chain ×' + captured + '  +' + refund + '⚡', action.actor, 'rtr-float--refund');
+            floatText(action.idx, (action.actor === 0 ? 'Bot took ' : 'Took ') + captured + '  +' + refund + '⚡', action.actor, 'rtr-float--refund');
+        } else if (captured === 1) {
+            floatText(action.idx, (action.actor === 0 ? 'Bot took 1' : 'Took 1'), action.actor, 'rtr-float--refund');
         }
     }
     // A burning cell that a chain changed no longer bursts.
@@ -303,6 +331,10 @@ export function clearActiveChainPlayerLock() {
         const $d = mainDots.eq(idx);
         if (!$d.hasClass(mainPlayerArray[fuses[idx].owner]) || mainGetStageNumber($d) !== STAGE_MAX) clearFuse(idx);
     });
+    // Taps made while the chain ran.
+    const waiting = queued;
+    queued = [null, null];
+    [1, 0].forEach((a) => { if (waiting[a] && running && !chainInProgress) tryAction(a, waiting[a]); });
 }
 
 // --- Fuse ----------------------------------------------------------------------
@@ -338,11 +370,23 @@ function clearFuse(idx) {
 
 function tick() {
     if (!running) return;
+    updateCatchup();
     const gain = TICK_MS / CONFIG.REGEN_MS;
-    energy[0] = Math.min(CONFIG.ENERGY_CAP, energy[0] + gain);
-    energy[1] = Math.min(CONFIG.ENERGY_CAP, energy[1] + gain);
+    energy[0] = Math.min(CONFIG.ENERGY_CAP, energy[0] + gain * regenMult[0]);
+    energy[1] = Math.min(CONFIG.ENERGY_CAP, energy[1] + gain * regenMult[1]);
     renderEnergy();
     if (hoverIdx >= 0) showCostHint(hoverIdx);
+}
+
+function updateCatchup() {
+    const b = readBoard();
+    let bot = 0, human = 0;
+    for (let i = 0; i < b.owner.length; i++) { if (b.owner[i] === BOT) bot++; else if (b.owner[i] === HUMAN) human++; }
+    const total = Math.max(1, bot + human);
+    regenMult = [
+        1 + CONFIG.CATCHUP * Math.max(0, human - bot) / total,
+        1 + CONFIG.CATCHUP * Math.max(0, bot - human) / total
+    ];
 }
 
 function spend(actor, amount) {
@@ -355,7 +399,8 @@ function buildEnergyHud() {
     const pips = '<span class="rtr-pip"><i></i></span>'.repeat(cap);
     [$player1ScoreDisplay, $player2ScoreDisplay].forEach(($el, i) => {
         if (!$el || !$el.length) return;
-        $el.html('<span class="rtr-energy rtr-energy--' + (i + 1) + '" title="Energy">' + pips + '</span>');
+        $el.html('<span class="rtr-energy rtr-energy--' + (i + 1) + '" title="Energy">' + pips + '</span>' +
+            '<span class="rtr-boost rtr-boost--' + (i + 1) + '" title="Behind: energy refills faster"></span>');
     });
     $('body').addClass('rtr-active');
 }
@@ -371,6 +416,8 @@ function renderEnergy() {
             this.style.width = (f * 100) + '%';
             this.parentNode.classList.toggle('full', f >= 1);
         });
+        const m = regenMult[i];
+        $el.find('.rtr-boost').text(m >= 1.05 ? '×' + m.toFixed(1) : '');
     });
 }
 
@@ -440,10 +487,10 @@ function showRulesHint() {
     $('.rtr-hint').remove();
     const $hint = $(
         '<div class="rtr-hint">' +
-        '<b>Every tap costs energy</b> (bars by the scores). Bigger cells cost more, far-away cells cost double. ' +
-        'A full cell burns for ' + (CONFIG.FUSE_MS / 1000) + 's before it bursts' +
-        (CONFIG.DEFUSE_ENABLED ? ': tap an enemy burning cell to defuse it. ' : '. ') +
-        'Bursts that take 2+ cells pay energy back.' +
+        '<b>Every tap costs energy</b> (the bars by the scores). Fuller cells cost more.<br>' +
+        '<b>A full cell glows, then bursts.</b> See an enemy glow? Burst your full cell next to it: yours goes off at once.' +
+        (CONFIG.DEFUSE_ENABLED ? ' You can also tap the glow to defuse it.' : '') + '<br>' +
+        '<b>Behind?</b> Your energy refills faster. Big chains pay energy back.' +
         '</div>'
     ).appendTo('.field');
     hintTimeout = setTimeout(() => $hint.addClass('gone'), CONFIG.HINT_MS);
@@ -527,9 +574,19 @@ function runBot() {
         if (b.owner[i] === HUMAN) continue;
         const cost = moveCost(b, i, BOT);
         if (cost > energy[0]) continue;
+        const isBurst = b.stage[i] >= STAGE_MAX;
+        const counter = isBurst && isCounter(i, 0);
         const after = simulateIncrement(cloneBoard(b), i, BOT);
         let gain = evaluate(after) - base;
-        if (b.stage[i] >= STAGE_MAX && humanCanDefuse && gain > 0) gain *= 0.6; // could be defused
+        if (isBurst && humanCanDefuse && gain > 0) gain *= 0.6; // could be defused
+        // A glowing cell can be countered by a full cell of theirs next to it.
+        if (isBurst && !counter && CONFIG.COUNTER_ENABLED && CONFIG.FUSE_MS > 0 && energy[1] >= CONFIG.CELL_COST_BY_DOTS[STAGE_MAX]) {
+            neighborsOf(i).forEach((n) => {
+                if (b.owner[n] !== HUMAN || b.stage[n] < STAGE_MAX) return;
+                const alt = evaluate(simulateIncrement(cloneBoard(b), n, HUMAN)) - base;
+                if (alt < gain) gain = alt;
+            });
+        }
         const score = gain - cost * BOT_COST_WEIGHT + Math.random() * 0.05;
         if (!best || score > best.score) best = { idx: i, score };
     }

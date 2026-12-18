@@ -11,7 +11,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove } from './modules/botLogic.js';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261218b';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261218c';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -475,12 +475,14 @@ function clearChainSchedule() {
 }
 
 function delayForHop(distance, indexInRing) {
-  if (gameMode === "realTimeResource" || distance <= 0) return 0;
+  if (distance <= 0) return 0;
   // The click and the first cell it sets off happen together. The wave
   // then runs outward as a short cascade, so a ring flows instead of
-  // popping as one block after a pause.
-  const hop = 0.18;
-  const stagger = 0.07;
+  // popping as one block after a pause. Real-time mode runs it faster,
+  // but still slow enough to follow.
+  const rtr = gameMode === "realTimeResource";
+  const hop = rtr ? 0.12 : 0.18;
+  const stagger = rtr ? 0.03 : 0.07;
   if (distance === 1 && indexInRing === 0) return 0;
   if (typeof gsap === "undefined") return hop;
   const elapsed = gsap.globalTimeline.time() - chainAnchor;
