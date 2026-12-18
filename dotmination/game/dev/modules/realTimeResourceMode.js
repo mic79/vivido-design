@@ -1,6 +1,11 @@
 // Dotmination - Real-Time mode
 //
-// Speed alone should not win. The rules:
+// Two styles. The default is "beat" (see the Beat section below): the game
+// runs on a steady clock, both sides pick one cell per beat, and the moves
+// land together when the bar runs out, so there is nothing to race for.
+// The older "energy" style is still here: add &rtStyle=energy to the URL.
+//
+// Energy style. Speed alone should not win. The rules:
 //  1. Every tap costs energy. Fuller cells cost more (1/1/1/2/2/3).
 //  2. A full cell you set off glows for a moment, then bursts. If the other
 //     side answers by setting off a full cell next to it (a counter), that
@@ -18,6 +23,12 @@
 
 // --- Configuration ----------------------------------------------------------
 const CONFIG = {
+    STYLE: 'beat',               // 'beat' or 'energy' (&rtStyle=energy)
+    BEAT_MS: 3000,               // time to pick a cell each beat (&rtBeat=)
+    BEAT_QUICK_MS: 600,          // once you have picked, the beat ends this soon (0 = always wait the full beat)
+    BEAT_REVEAL_MS: 700,         // both picks are shown this long before they land
+    BEAT_GAP_MS: 250,            // pause between the first and the second move
+    BEAT_NEXT_MS: 400,           // pause after a beat before the next one starts
     ENERGY_CAP: 5,               // most energy a player can hold
     START_ENERGY: 4,             // energy at the start of a match
     REGEN_MS: 1000,              // time to regain 1 energy
@@ -54,8 +65,9 @@ const CONFIG = {
             rtCap: 'ENERGY_CAP', rtStart: 'START_ENERGY', rtRegen: 'REGEN_MS',
             rtFar: 'FAR_COST_MULTIPLIER', rtFuse: 'FUSE_MS', rtDefuseCost: 'DEFUSE_COST',
             rtBotThink: 'BOT_THINK_MS', rtCounterGlow: 'COUNTER_GLOW_MS', rtSync: 'SYNC_MS', rtBotAim: 'BOT_AIM_MS', rtBotReact: 'BOT_REACTION_MS', rtCatchup: 'CATCHUP',
-            rtBotPatience: 'BOT_PATIENCE'
+            rtBotPatience: 'BOT_PATIENCE', rtBeat: 'BEAT_MS', rtQuick: 'BEAT_QUICK_MS', rtReveal: 'BEAT_REVEAL_MS'
         };
+        if (p.get('rtStyle') === 'energy' || p.get('rtStyle') === 'beat') CONFIG.STYLE = p.get('rtStyle');
         Object.keys(map).forEach((key) => {
             const v = num(key);
             if (v !== null) CONFIG[map[key]] = v;
@@ -144,6 +156,8 @@ export function startRealTimeResourceGame() {
         document.documentElement.style.setProperty('--color-current', 'var(--color-2)');
     }
 
+    if (CONFIG.STYLE === 'beat') { startBeatGame(); return; }
+
     energy = [CONFIG.START_ENERGY, CONFIG.START_ENERGY];
     buildEnergyHud();
     renderEnergy();
@@ -178,10 +192,11 @@ function resetModeState() {
     pendingAction = null;
     queued = [null, null];
     regenMult = [1, 1];
+    resetBeat();
     $('.dot').removeClass('rtr-aim');
     $('.rtr-hint, .rtr-cost, .rtr-float').remove();
     unbindHover();
-    $('body').removeClass('rtr-active');
+    $('body').removeClass('rtr-active rtr-beat-style');
 }
 
 // --- Board model ---------------------------------------------------------------
@@ -265,6 +280,7 @@ const ownerOf = (playerIndex) => (playerIndex === 0 ? BOT : HUMAN);
 export function handleRealTimeDotClick(clickedDot, actingPlayer) {
     const actor = mainPlayerArray.indexOf(actingPlayer);
     if (actor < 0) return false;
+    if (CONFIG.STYLE === 'beat') return beatTap(actor, clickedDot);
     return tryAction(actor, clickedDot);
 }
 
@@ -337,6 +353,7 @@ export function clearActiveChainPlayerLock() {
     const action = pendingAction;
     pendingAction = null;
     if (!running) return;
+    if (CONFIG.STYLE === 'beat') { beatAfterChain(action); return; }
     if (action) {
         const after = readBoard().owner;
         action.bursts.forEach(({ actor, idx }) => {
@@ -537,6 +554,15 @@ function unbindHover() {
 
 function showRulesHint() {
     $('.rtr-hint').remove();
+    if (CONFIG.STYLE === 'beat') {
+        const $b = $('<div class="rtr-hint">' +
+            '<b>Pick one of your cells (or an empty one) each beat.</b> Tap again to change your mind.<br>' +
+            'When the bar runs out, both picks land. <b>The bar shows who goes first</b>; that swaps every beat.<br>' +
+            'If the first move takes the cell you picked, your move is lost.' +
+            '</div>').appendTo('.field');
+        hintTimeout = setTimeout(() => $b.addClass('gone'), CONFIG.HINT_MS);
+        return;
+    }
     const $hint = $(
         '<div class="rtr-hint">' +
         '<b>Every tap costs energy</b> (the bars by the scores). Fuller cells cost more.<br>' +
@@ -671,6 +697,195 @@ function runBot() {
         botBusy = false;
         if (running) tryAction(0, $dot);
     }, CONFIG.BOT_AIM_MS);
+}
+
+// --- Beat style ------------------------------------------------------------------
+// Every beat both sides pick one cell of their own or an empty one. The bot
+// picks when the beat starts and keeps it hidden; you can change your pick
+// as often as you like. When the bar runs out both picks are shown, then
+// they land one after the other. Who goes first swaps every beat (the bar
+// and its label show whose turn it is to go first). If the first move takes
+// the cell the second one picked, the second move is lost.
+
+let beat = null;
+
+function resetBeat() {
+    if (beat) beat.timers.forEach(clearTimeout);
+    beat = { n: 0, first: 1, phase: 'idle', pick: [-1, -1], pre: -1, endAt: 0, queue: [], timers: [], endTimer: null };
+    $('.rtr-beat, .rtr-mark').remove();
+}
+
+function later(fn, ms) {
+    const id = setTimeout(() => {
+        beat.timers = beat.timers.filter((t) => t !== id);
+        fn();
+    }, ms);
+    beat.timers.push(id);
+    return id;
+}
+
+function startBeatGame() {
+    $('body').addClass('rtr-active rtr-beat-style');
+    $('<div class="rtr-beat"><div class="rtr-beat-label"></div><div class="rtr-beat-bar"><i></i></div></div>').appendTo('.field');
+    running = true;
+    renderCounts();
+    showRulesHint();
+    later(startBeat, 1200);
+}
+
+function startBeat() {
+    if (!running) return;
+    beat.n++;
+    beat.first = beat.n % 2 === 1 ? 1 : 0; // you go first on beat 1
+    beat.phase = 'pick';
+    beat.pick = [-1, -1];
+    const b = readBoard();
+    beat.pick[0] = botChoose(b);
+    beat.endAt = Date.now() + CONFIG.BEAT_MS;
+    beat.endTimer = later(endBeat, CONFIG.BEAT_MS);
+    $('.rtr-beat').removeClass('rtr-beat--1 rtr-beat--2 passed').addClass('rtr-beat--' + (beat.first + 1));
+    $('.rtr-beat-label').text(beat.first === 1 ? 'You go first' : 'Bot goes first');
+    runBar(CONFIG.BEAT_MS);
+    // A tap made while the last beat played out counts for this one.
+    $('.rtr-mark--pre').remove();
+    if (beat.pre >= 0 && b.owner[beat.pre] !== BOT) setPick(beat.pre);
+    beat.pre = -1;
+}
+
+function runBar(ms) {
+    const bar = $('.rtr-beat-bar > i')[0];
+    if (!bar) return;
+    const frac = Math.max(0, Math.min(1, ms / CONFIG.BEAT_MS));
+    bar.style.transition = 'none';
+    bar.style.transform = 'scaleX(' + frac + ')';
+    void bar.offsetWidth;
+    bar.style.transition = 'transform ' + ms + 'ms linear';
+    bar.style.transform = 'scaleX(0)';
+}
+
+function beatTap(actor, $dot) {
+    if (!running || actor !== 1) return false;
+    const idx = mainDots.index($dot);
+    if (idx < 0) return false;
+    $('.rtr-hint').addClass('gone');
+    if (beat.phase !== 'pick') {
+        beat.pre = beat.pre === idx ? -1 : idx;
+        $('.rtr-mark--pre').remove();
+        if (beat.pre >= 0) mark(idx, 'pre');
+        return false;
+    }
+    const b = readBoard();
+    if (b.owner[idx] === BOT) { floatText(idx, 'Not yours', 1, 'rtr-float--bad'); return false; }
+    setPick(beat.pick[1] === idx ? -1 : idx);
+    return true;
+}
+
+function setPick(idx) {
+    $('.rtr-mark--2').remove();
+    beat.pick[1] = idx;
+    if (idx < 0) return;
+    mark(idx, 2);
+    // Picked: no need to wait out the whole beat.
+    const left = beat.endAt - Date.now();
+    if (CONFIG.BEAT_QUICK_MS > 0 && left > CONFIG.BEAT_QUICK_MS) {
+        clearTimeout(beat.endTimer);
+        beat.endAt = Date.now() + CONFIG.BEAT_QUICK_MS;
+        beat.endTimer = later(endBeat, CONFIG.BEAT_QUICK_MS);
+        runBar(CONFIG.BEAT_QUICK_MS);
+    }
+}
+
+function endBeat() {
+    if (!running || beat.phase !== 'pick') return;
+    beat.phase = 'reveal';
+    const order = beat.first === 1 ? [1, 0] : [0, 1];
+    const moves = order.filter((a) => beat.pick[a] >= 0).map((a) => ({ actor: a, idx: beat.pick[a] }));
+    $('.rtr-mark').remove();
+    moves.forEach((m, k) => mark(m.idx, m.actor + 1, k + 1));
+    if (beat.pick[1] < 0) {
+        $('.rtr-beat').addClass('passed');
+        $('.rtr-beat-label').text('You passed');
+    }
+    beat.queue = moves;
+    later(runNextMove, moves.length ? CONFIG.BEAT_REVEAL_MS : 300);
+}
+
+function runNextMove() {
+    if (!running) return;
+    const m = beat.queue.shift();
+    if (!m) { finishBeat(); return; }
+    beat.phase = 'resolve';
+    $('.rtr-mark--' + (m.actor + 1)).remove();
+    const b = readBoard();
+    const me = ownerOf(m.actor);
+    if (b.owner[m.idx] !== me && b.owner[m.idx] !== NONE) {
+        floatText(m.idx, 'Lost it', m.actor, 'rtr-float--bad');
+        later(runNextMove, CONFIG.BEAT_GAP_MS + 300);
+        return;
+    }
+    applyIncrement(m.idx, m.actor); // the chain ends in beatAfterChain
+}
+
+function beatAfterChain(action) {
+    if (action) {
+        const after = readBoard().owner;
+        action.bursts.forEach(({ actor, idx }) => {
+            const me = ownerOf(actor);
+            let captured = 0;
+            for (let i = 0; i < after.length; i++) {
+                if (after[i] === me && action.before[i] !== me && action.before[i] !== NONE) captured++;
+            }
+            if (captured) floatText(idx, (actor === 0 ? 'Bot took ' : 'Took ') + captured, actor, 'rtr-float--refund');
+        });
+    }
+    renderCounts();
+    if (beat.phase === 'resolve') later(runNextMove, CONFIG.BEAT_GAP_MS);
+}
+
+function finishBeat() {
+    $('.rtr-mark').not('.rtr-mark--pre').remove();
+    beat.phase = 'idle';
+    renderCounts();
+    later(startBeat, CONFIG.BEAT_NEXT_MS);
+}
+
+// A ring around a picked cell; `order` adds the 1 or 2 badge at the reveal.
+function mark(idx, who, order) {
+    const c = dotCenter(idx);
+    if (!c) return;
+    $('<div class="rtr-mark rtr-mark--' + who + '" aria-hidden="true">' + (order ? '<b>' + order + '</b>' : '') + '</div>')
+        .css({ left: c.x + 'px', top: c.y + 'px' })
+        .appendTo('.field');
+}
+
+function renderCounts() {
+    const b = readBoard();
+    let bot = 0, human = 0;
+    b.owner.forEach((o) => { if (o === BOT) bot++; else if (o === HUMAN) human++; });
+    if ($player1ScoreDisplay) $player1ScoreDisplay.text(bot);
+    if ($player2ScoreDisplay) $player2ScoreDisplay.text(human);
+}
+
+// The bot looks one beat ahead: how good is this move, and how bad could the
+// person's best answer next beat make it?
+function botChoose(b) {
+    let best = null;
+    for (let i = 0; i < b.owner.length; i++) {
+        if (b.owner[i] === HUMAN) continue;
+        const after = simulateIncrement(cloneBoard(b), i, BOT);
+        const now = material(after);
+        let worst = now;
+        if (Math.abs(now) < 1000) {
+            for (let j = 0; j < after.owner.length; j++) {
+                if (after.owner[j] === BOT) continue;
+                const v = material(simulateIncrement(cloneBoard(after), j, HUMAN));
+                if (v < worst) worst = v;
+            }
+        }
+        const score = 0.5 * now + 0.5 * worst + Math.random() * 0.05;
+        if (!best || score > best.score) best = { idx: i, score };
+    }
+    return best ? best.idx : -1;
 }
 
 // --- Game over ----------------------------------------------------------------------
