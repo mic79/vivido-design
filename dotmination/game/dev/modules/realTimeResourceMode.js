@@ -800,6 +800,7 @@ function endBeat() {
         $('.rtr-beat').addClass('passed');
         $('.rtr-beat-label').text('You passed');
     }
+    if (moves.length === 2 && moves[0].idx === moves[1].idx) moves[1].clash = true;
     beat.queue = moves;
     later(runNextMove, moves.length ? CONFIG.BEAT_REVEAL_MS : 300);
 }
@@ -812,7 +813,13 @@ function runNextMove() {
     $('.rtr-mark--' + (m.actor + 1)).remove();
     const b = readBoard();
     if (b.owner[m.idx] !== m.owner) {
-        floatText(m.idx, 'Lost it', m.actor, 'rtr-float--bad');
+        if (m.clash) {
+            const text = m.actor === 1 ? 'Same cell, bot was first' : 'Same cell, you were first';
+            floatText(m.idx, text, m.actor, 'rtr-float--bad');
+            $('.rtr-beat-label').text(text);
+        } else {
+            floatText(m.idx, 'Lost it', m.actor, 'rtr-float--bad');
+        }
         later(runNextMove, CONFIG.BEAT_GAP_MS + 300);
         return;
     }
