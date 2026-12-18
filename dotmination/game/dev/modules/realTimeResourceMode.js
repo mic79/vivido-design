@@ -556,9 +556,9 @@ function showRulesHint() {
     $('.rtr-hint').remove();
     if (CONFIG.STYLE === 'beat') {
         const $b = $('<div class="rtr-hint">' +
-            '<b>Pick one of your cells (or an empty one) each beat.</b> Tap again to change your mind.<br>' +
+            '<b>Pick one of your cells (or an empty one) each beat.</b> Tap another cell to change your pick.<br>' +
             'When the bar runs out, both picks land. <b>The bar shows who goes first</b>; that swaps every beat.<br>' +
-            'If the first move takes the cell you picked, your move is lost.' +
+            'If the first move takes or empties the cell you picked, your move is lost.' +
             '</div>').appendTo('.field');
         hintTimeout = setTimeout(() => $b.addClass('gone'), CONFIG.HINT_MS);
         return;
@@ -702,10 +702,10 @@ function runBot() {
 // --- Beat style ------------------------------------------------------------------
 // Every beat both sides pick one cell of their own or an empty one. The bot
 // picks when the beat starts and keeps it hidden; you can change your pick
-// as often as you like. When the bar runs out both picks are shown, then
+// by tapping another cell (tapping your pick again keeps it). When the bar runs out both picks are shown, then
 // they land one after the other. Who goes first swaps every beat (the bar
 // and its label show whose turn it is to go first). If the first move takes
-// the cell the second one picked, the second move is lost.
+// or empties the cell the second one picked, the second move is lost.
 
 let beat = null;
 
@@ -746,10 +746,6 @@ function startBeat() {
     $('.rtr-beat').removeClass('rtr-beat--1 rtr-beat--2 passed').addClass('rtr-beat--' + (beat.first + 1));
     $('.rtr-beat-label').text(beat.first === 1 ? 'You go first' : 'Bot goes first');
     runBar(CONFIG.BEAT_MS);
-    // A tap made while the last beat played out counts for this one.
-    $('.rtr-mark--pre').remove();
-    if (beat.pre >= 0 && b.owner[beat.pre] !== BOT) setPick(beat.pre);
-    beat.pre = -1;
 }
 
 function runBar(ms) {
@@ -768,15 +764,11 @@ function beatTap(actor, $dot) {
     const idx = mainDots.index($dot);
     if (idx < 0) return false;
     $('.rtr-hint').addClass('gone');
-    if (beat.phase !== 'pick') {
-        beat.pre = beat.pre === idx ? -1 : idx;
-        $('.rtr-mark--pre').remove();
-        if (beat.pre >= 0) mark(idx, 'pre');
-        return false;
-    }
+    if (beat.phase !== 'pick') return false; // taps while moves land don't carry over
     const b = readBoard();
     if (b.owner[idx] === BOT) { floatText(idx, 'Not yours', 1, 'rtr-float--bad'); return false; }
-    setPick(beat.pick[1] === idx ? -1 : idx);
+    if (beat.pick[1] === idx) return true; // tapping your pick again keeps it
+    setPick(idx);
     return true;
 }
 
@@ -784,7 +776,7 @@ function setPick(idx) {
     $('.rtr-mark--2').remove();
     beat.pick[1] = idx;
     if (idx < 0) return;
-    mark(idx, 2);
+    mark(idx, 2, 0, 'Picked');
     // Picked: no need to wait out the whole beat.
     const left = beat.endAt - Date.now();
     if (CONFIG.BEAT_QUICK_MS > 0 && left > CONFIG.BEAT_QUICK_MS) {
@@ -799,7 +791,9 @@ function endBeat() {
     if (!running || beat.phase !== 'pick') return;
     beat.phase = 'reveal';
     const order = beat.first === 1 ? [1, 0] : [0, 1];
-    const moves = order.filter((a) => beat.pick[a] >= 0).map((a) => ({ actor: a, idx: beat.pick[a] }));
+    const owners = readBoard().owner;
+    // Remember who owned each picked cell: a move only lands if that is still true.
+    const moves = order.filter((a) => beat.pick[a] >= 0).map((a) => ({ actor: a, idx: beat.pick[a], owner: owners[beat.pick[a]] }));
     $('.rtr-mark').remove();
     moves.forEach((m, k) => mark(m.idx, m.actor + 1, k + 1));
     if (beat.pick[1] < 0) {
@@ -817,8 +811,7 @@ function runNextMove() {
     beat.phase = 'resolve';
     $('.rtr-mark--' + (m.actor + 1)).remove();
     const b = readBoard();
-    const me = ownerOf(m.actor);
-    if (b.owner[m.idx] !== me && b.owner[m.idx] !== NONE) {
+    if (b.owner[m.idx] !== m.owner) {
         floatText(m.idx, 'Lost it', m.actor, 'rtr-float--bad');
         later(runNextMove, CONFIG.BEAT_GAP_MS + 300);
         return;
@@ -850,10 +843,11 @@ function finishBeat() {
 }
 
 // A ring around a picked cell; `order` adds the 1 or 2 badge at the reveal.
-function mark(idx, who, order) {
+function mark(idx, who, order, label) {
     const c = dotCenter(idx);
     if (!c) return;
-    $('<div class="rtr-mark rtr-mark--' + who + '" aria-hidden="true">' + (order ? '<b>' + order + '</b>' : '') + '</div>')
+    $('<div class="rtr-mark rtr-mark--' + who + '" aria-hidden="true">' + (order ? '<b>' + order + '</b>' : '') +
+        (label ? '<span>' + label + '</span>' : '') + '</div>')
         .css({ left: c.x + 'px', top: c.y + 'px' })
         .appendTo('.field');
 }

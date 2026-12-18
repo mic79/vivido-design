@@ -1976,6 +1976,19 @@ footer .rts {
   line-height: 20px;
   text-align: center;
 }
+.rtr-mark > span {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-top: 2px;
+  transform: translateX(-50%);
+  font-size: 0.7rem;
+  font-weight: bold;
+  white-space: nowrap;
+  color: var(--rtr-mark-color, var(--color-2));
+  -webkit-text-stroke: 3px #fff;
+  paint-order: stroke fill;
+}
 @keyframes rtr-mark-in {
   from { transform: translate(-50%, -50%) scale(1.3); opacity: 0; }
   to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
