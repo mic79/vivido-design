@@ -19,6 +19,7 @@ const CONFIG = {
     CELL_COST_BY_DOTS: [1, 1, 1, 2, 2, 3],
     FAR_COST_MULTIPLIER: 2,      // empty cell that touches none of your cells
     FUSE_MS: 1000,               // how long a set-off cell burns before it bursts
+    DEFUSE_ENABLED: false,       // off for now; turn on with &rtDefuse=1
     DEFUSE_COST: 3,              // tap an enemy cell while it burns
     DEFUSE_DOTS_REMOVED: 1,      // dots the defused cell loses (it stays theirs)
     REFUND_MIN_CAPTURE: 2,       // a burst must take at least this many enemy cells...
@@ -40,13 +41,14 @@ const CONFIG = {
         };
         const map = {
             rtCap: 'ENERGY_CAP', rtStart: 'START_ENERGY', rtRegen: 'REGEN_MS',
-            rtFar: 'FAR_COST_MULTIPLIER', rtFuse: 'FUSE_MS', rtDefuse: 'DEFUSE_COST',
+            rtFar: 'FAR_COST_MULTIPLIER', rtFuse: 'FUSE_MS', rtDefuseCost: 'DEFUSE_COST',
             rtBotThink: 'BOT_THINK_MS', rtBotReact: 'BOT_REACTION_MS'
         };
         Object.keys(map).forEach((key) => {
             const v = num(key);
             if (v !== null) CONFIG[map[key]] = v;
         });
+        if (p.get('rtDefuse') !== null) CONFIG.DEFUSE_ENABLED = p.get('rtDefuse') === '1';
         const costs = p.get('rtCosts'); // e.g. rtCosts=1,2,3,4,4,4
         if (costs) {
             const list = costs.split(',').map(Number).filter((n) => Number.isFinite(n) && n >= 0);
@@ -237,8 +239,8 @@ function tryAction(actor, $dot) {
     const b = readBoard();
 
     // A burning cell: the owner waits, the other side can defuse it.
-    if (fuses[idx]) {
-        if (fuses[idx].owner === actor) return false;
+    if (fuses[idx] && fuses[idx].owner === actor) return false;
+    if (fuses[idx] && CONFIG.DEFUSE_ENABLED) {
         if (energy[actor] < CONFIG.DEFUSE_COST) { notAffordable(actor, idx, CONFIG.DEFUSE_COST); return false; }
         spend(actor, CONFIG.DEFUSE_COST);
         clearFuse(idx);
@@ -405,7 +407,7 @@ function showCostHint(idx) {
     const b = readBoard();
     let text = '';
     let cost = 0;
-    if (fuses[idx] && fuses[idx].owner !== 1) {
+    if (fuses[idx] && fuses[idx].owner !== 1 && CONFIG.DEFUSE_ENABLED) {
         cost = CONFIG.DEFUSE_COST;
         text = 'Defuse ' + cost + '⚡';
     } else if (!fuses[idx] && b.owner[idx] !== BOT) {
@@ -439,7 +441,8 @@ function showRulesHint() {
     const $hint = $(
         '<div class="rtr-hint">' +
         '<b>Every tap costs energy</b> (bars by the scores). Bigger cells cost more, far-away cells cost double. ' +
-        'A full cell burns for ' + (CONFIG.FUSE_MS / 1000) + 's before it bursts: tap an enemy burning cell to defuse it. ' +
+        'A full cell burns for ' + (CONFIG.FUSE_MS / 1000) + 's before it bursts' +
+        (CONFIG.DEFUSE_ENABLED ? ': tap an enemy burning cell to defuse it. ' : '. ') +
         'Bursts that take 2+ cells pay energy back.' +
         '</div>'
     ).appendTo('.field');
@@ -504,14 +507,14 @@ function runBot() {
     const now = Date.now();
     const b = readBoard();
     const base = evaluate(b);
-    const humanCanDefuse = energy[1] >= CONFIG.DEFUSE_COST;
+    const humanCanDefuse = CONFIG.DEFUSE_ENABLED && energy[1] >= CONFIG.DEFUSE_COST;
     let best = null;
 
     // Defuse a burst of the person's that it has had time to notice.
     Object.keys(fuses).forEach((key) => {
         const idx = Number(key);
         const f = fuses[idx];
-        if (f.owner !== 1 || now - f.start < CONFIG.BOT_REACTION_MS) return;
+        if (!CONFIG.DEFUSE_ENABLED || f.owner !== 1 || now - f.start < CONFIG.BOT_REACTION_MS) return;
         if (energy[0] < CONFIG.DEFUSE_COST) return;
         const m = material(b);
         const loss = m - material(simulateIncrement(cloneBoard(b), idx, HUMAN));
