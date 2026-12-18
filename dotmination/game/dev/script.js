@@ -11,7 +11,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove } from './modules/botLogic.js';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261218c';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261218e';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -526,6 +526,26 @@ function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
     gsap.delayedCall(delay, incrementDotStage, [neighbor, effectivePlayer, true, nextDistance]);
   });
   schedulingDepth--;
+}
+
+// Real-time mode: several 5-dot cells burst at the same moment, so a counter
+// is a fair exchange instead of a race. Each empties, then their waves spread
+// side by side.
+function burstTogether(list) {
+  clearChainSchedule();
+  chainAnchor = (typeof gsap !== "undefined") ? gsap.globalTimeline.time() : 0;
+  $(".field").addClass("animating");
+  haptic(HAPTIC_BURST);
+  schedulingDepth++;
+  list.forEach(function (item) {
+    item.dot.removeClass("stage--" + stage_amount).removeClass(playerClassClear);
+  });
+  list.forEach(function (item) {
+    enqueueExplosionNeighbors(item.dot, item.player, 0);
+  });
+  schedulingDepth--;
+  updatePlayerScoresUI();
+  animateNextDot(list[0].player);
 }
 
 function resetChainProgress() {
@@ -3570,6 +3590,7 @@ try {
         animateNextDotFunc: animateNextDot,
         setDotsFunc: setDots,
         buildMapFromStringFunc: buildMapFromString,
+        burstTogetherFunc: burstTogether,
         getDotNeighborsFunc: function () {
           if (dotNeighbors.length !== dots.length) buildDotNeighbors();
           return dotNeighbors;
