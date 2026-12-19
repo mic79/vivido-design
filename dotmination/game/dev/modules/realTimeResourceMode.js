@@ -875,7 +875,8 @@ function mark(idx, who, order, label) {
 function renderCounts() {
     const b = readBoard();
     let bot = 0, human = 0;
-    b.owner.forEach((o) => { if (o === BOT) bot++; else if (o === HUMAN) human++; });
+    // Same score as the other modes: all the dots in your cells.
+    b.owner.forEach((o, i) => { if (o === BOT) bot += b.stage[i]; else if (o === HUMAN) human += b.stage[i]; });
     if ($player1ScoreDisplay) $player1ScoreDisplay.text(bot);
     if ($player2ScoreDisplay) $player2ScoreDisplay.text(human);
 }
