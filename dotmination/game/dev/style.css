@@ -1937,6 +1937,18 @@ footer .rts {
   color: var(--rtr-beat-color);
 }
 .rtr-beat.passed .rtr-beat-label { color: #999; }
+.rtr-beat.landing { --rtr-beat-color: #b4b4b4; }
+.rtr-beat.landing .rtr-beat-bar > i { animation: rtr-landing 0.7s ease-in-out infinite alternate; }
+.rtr-beat.open .rtr-beat-bar { animation: rtr-open 0.35s ease-out; }
+@keyframes rtr-landing {
+  from { opacity: 0.35; }
+  to { opacity: 0.8; }
+}
+@keyframes rtr-open {
+  0% { transform: scaleY(1); }
+  40% { transform: scaleY(2); }
+  100% { transform: scaleY(1); }
+}
 .rtr-beat-bar {
   height: 8px;
   border-radius: 4px;

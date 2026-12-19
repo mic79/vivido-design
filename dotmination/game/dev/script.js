@@ -11,7 +11,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove } from './modules/botLogic.js';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261219b';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220a';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';

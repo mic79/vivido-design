@@ -28,7 +28,7 @@ const CONFIG = {
     BEAT_QUICK_MS: 600,          // once you have picked, the beat ends this soon (0 = always wait the full beat)
     BEAT_REVEAL_MS: 700,         // both picks are shown this long before they land
     BEAT_GAP_MS: 250,            // pause between the first and the second move
-    BEAT_NEXT_MS: 400,           // pause after a beat before the next one starts
+    BEAT_NEXT_MS: 0,             // pause after a beat before the next one starts
     ENERGY_CAP: 5,               // most energy a player can hold
     START_ENERGY: 4,             // energy at the start of a match
     REGEN_MS: 1000,              // time to regain 1 energy
@@ -743,8 +743,11 @@ function startBeat() {
     beat.pick[0] = botChoose(b);
     beat.endAt = Date.now() + CONFIG.BEAT_MS;
     beat.endTimer = later(endBeat, CONFIG.BEAT_MS);
-    $('.rtr-beat').removeClass('rtr-beat--1 rtr-beat--2 passed').addClass('rtr-beat--' + (beat.first + 1));
-    $('.rtr-beat-label').text(beat.first === 1 ? 'You go first' : 'Bot goes first');
+    const $beat = $('.rtr-beat');
+    $beat.removeClass('rtr-beat--1 rtr-beat--2 passed landing open').addClass('rtr-beat--' + (beat.first + 1));
+    void ($beat[0] && $beat[0].offsetWidth);
+    $beat.addClass('open'); // short pulse: you can pick now
+    $('.rtr-beat-label').text(beat.first === 1 ? 'Your pick · you go first' : 'Your pick · bot goes first');
     runBar(CONFIG.BEAT_MS);
 }
 
@@ -796,9 +799,15 @@ function endBeat() {
     const moves = order.filter((a) => beat.pick[a] >= 0).map((a) => ({ actor: a, idx: beat.pick[a], owner: owners[beat.pick[a]] }));
     $('.rtr-mark').remove();
     moves.forEach((m, k) => mark(m.idx, m.actor + 1, k + 1));
+    // Grey bar while the moves land: taps don't count until it refills.
+    const bar = $('.rtr-beat-bar > i')[0];
+    if (bar) { bar.style.transition = 'none'; bar.style.transform = 'scaleX(1)'; }
+    $('.rtr-beat').removeClass('open').addClass('landing');
     if (beat.pick[1] < 0) {
         $('.rtr-beat').addClass('passed');
-        $('.rtr-beat-label').text('You passed');
+        $('.rtr-beat-label').text('You passed · moves landing…');
+    } else {
+        $('.rtr-beat-label').text('Moves landing…');
     }
     if (moves.length === 2 && moves[0].idx === moves[1].idx) moves[1].clash = true;
     beat.queue = moves;
@@ -820,7 +829,8 @@ function runNextMove() {
         } else {
             floatText(m.idx, 'Lost it', m.actor, 'rtr-float--bad');
         }
-        later(runNextMove, CONFIG.BEAT_GAP_MS + 300);
+        if (beat.queue.length) later(runNextMove, CONFIG.BEAT_GAP_MS + 300);
+        else finishBeat();
         return;
     }
     applyIncrement(m.idx, m.actor); // the chain ends in beatAfterChain
@@ -839,14 +849,17 @@ function beatAfterChain(action) {
         });
     }
     renderCounts();
-    if (beat.phase === 'resolve') later(runNextMove, CONFIG.BEAT_GAP_MS);
+    if (beat.phase !== 'resolve') return;
+    if (beat.queue.length) later(runNextMove, CONFIG.BEAT_GAP_MS);
+    else finishBeat(); // the board has settled: open the next pick right away
 }
 
 function finishBeat() {
     $('.rtr-mark').not('.rtr-mark--pre').remove();
     beat.phase = 'idle';
     renderCounts();
-    later(startBeat, CONFIG.BEAT_NEXT_MS);
+    if (CONFIG.BEAT_NEXT_MS > 0) later(startBeat, CONFIG.BEAT_NEXT_MS);
+    else startBeat();
 }
 
 // A ring around a picked cell; `order` adds the 1 or 2 badge at the reveal.
