@@ -5,13 +5,382 @@
 // Added experimental RTS mode.
 
 // Import Tutorial Module
-import * as tutorial from './modules/tutorial.js';
+import * as tutorial from './modules/tutorial.js?v=2026112001';
+
+// In-game notices instead of alert()/confirm(): browser popups are blocked inside a Discord
+// Activity (and interrupt play elsewhere), so players never saw e.g. "Opponent has left".
+function showNotice(message, opts) {
+  opts = opts || {};
+  $('.game-notice').remove();
+  var $n = $('<div class="game-notice" role="alertdialog" aria-live="assertive"><div class="game-notice-card">' +
+    '<p class="game-notice-text"></p><div class="game-notice-actions"></div></div></div>');
+  $n.find('.game-notice-text').text(message);
+  var $actions = $n.find('.game-notice-actions');
+  var close = function () { $n.remove(); };
+  if (opts.confirm) {
+    $('<button type="button" class="game-notice-btn secondary"></button>').text(opts.noLabel || 'No')
+      .on('click', function () { close(); if (opts.onNo) opts.onNo(); }).appendTo($actions);
+    $('<button type="button" class="game-notice-btn"></button>').text(opts.yesLabel || 'Yes')
+      .on('click', function () { close(); if (opts.onYes) opts.onYes(); }).appendTo($actions);
+  } else {
+    $('<button type="button" class="game-notice-btn"></button>').text(opts.okLabel || 'OK')
+      .on('click', function () { close(); if (opts.onClose) opts.onClose(); }).appendTo($actions);
+    if (opts.autoClose) setTimeout(function () { if ($.contains(document, $n[0])) close(); }, opts.autoClose);
+  }
+  $('body').append($n);
+  $n.find('.game-notice-btn').last().trigger('focus');
+}
+window.showNotice = showNotice;
+
+// ── Opponent disconnects: say what happened and offer clear next steps ──
+var dropTimer = null;
+var reconnectingAfterDrop = false;
+var resumeMatch = false;      // peer: next 'ready' asks the host to continue the same board
+var matchBoardLive = false;   // a match is on the board; reconnect must restore it, not start over
+var pendingCatchUp = [];      // peer moves the host has not confirmed yet: { turn, dotIndex }
+var opponentAway = false;     // opponent switched to another tab/app (they told us)
+var RETURN_WAIT_MS = 60000;   // a dropped opponent gets this long to come back
+var AWAY_WAIT_MS = 180000;    // …or this long when they said they switched away
+
+var linkDropped = false;      // the game link died silently (network / device asleep), not a clean close
+var lastVisibleAt = Date.now();
+var wasHiddenAt = 0;
+
+// How long to wait for the opponent to come back after the link ended:
+// - either of us switched away (tab/app in the background): long
+// - the link died silently (network drop, phone asleep): medium
+// - clean close (page reload / tab closed without saying goodbye): short, as before
+function returnWait() {
+  var meAway = document.hidden || (wasHiddenAt && Date.now() - lastVisibleAt < 20000);
+  if (opponentAway || meAway) return AWAY_WAIT_MS;
+  if (linkDropped) return RETURN_WAIT_MS;
+  return isHost ? 30000 : 15000;
+}
+
+function isSignallingError(t) {
+  return t === 'network' || t === 'server-error' || t === 'socket-error' || t === 'socket-closed' || t === 'disconnected';
+}
+
+// The matchmaking server link (not the game link) can drop while a tab is in the background
+// (timers are slowed, heartbeats stop). The match itself keeps running; the host just signs
+// back in so the opponent can find it again if their link drops later.
+// Not with PeerJS's peer.reconnect(): in 1.4.7 that makes every later connection attempt arrive
+// twice, which breaks reconnecting. A fresh Peer under the same id is clean; the old one keeps
+// the running game link until that ends.
+var signalRetry = null;
+var signalPending = null;
+var hostSignal = null;        // { onConnection(c, viaPeer), config } set by setupHost
+var retiredPeers = [];
+function reconnectSignalling() {
+  if (signalRetry) return;
+  signalRetry = setTimeout(function () {
+    signalRetry = null;
+    // Peers sign in fresh on every reconnect attempt; only a host needs to stay reachable
+    if (!isHost || !hostSignal || signalPending) return;
+    if (!peer || peer.destroyed || !peer.disconnected) return;
+    var old = peer;
+    var np = new Peer(sessionID, { host: "0.peerjs.com", port: 443, secure: true, config: hostSignal.config });
+    signalPending = np;
+    np.on('open', function () {
+      signalPending = null;
+      if (peer !== old) { try { np.destroy(); } catch (e) {} return; }  // match ended meanwhile
+      console.log('Signed back in to the matchmaking server as', sessionID);
+      peer = np;
+      retiredPeers.push(old);   // still carries the running game link
+      wireHostSignal(np);
+    });
+    np.on('error', function (err) {
+      // 'unavailable-id': the server still holds our id from the dropped link; it frees it shortly
+      console.warn('Matchmaking sign-in failed, retrying:', err && err.type);
+      if (signalPending === np) signalPending = null;
+      try { np.destroy(); } catch (e) {}
+    });
+  }, 1500);
+}
+
+function wireHostSignal(p) {
+  p.on('connection', function (c) { if (hostSignal) hostSignal.onConnection(c, p); });
+  p.on('disconnected', function () { if (peer === p) reconnectSignalling(); });
+  p.on('error', function (err) {
+    console.warn('Matchmaking server error:', err && err.type);
+    if (peer === p) reconnectSignalling();
+  });
+}
+
+function destroyRetiredPeers() {
+  var list = retiredPeers;
+  retiredPeers = [];
+  list.forEach(function (p) { if (p !== peer) { try { p.destroy(); } catch (e) {} } });
+}
+
+// Connection-setup messages; while reconnecting, the "trying to reconnect" message stays put
+function setupStatus(msg) {
+  if (!reconnectingAfterDrop) updateConnectingOverlay(msg);
+}
+
+// Peer reconnecting: try again every few seconds until the host answers or the wait runs out.
+// A loop (not error callbacks) because an attempt made while offline can stall without an error.
+var peerRetryAt = 0;
+var peerRetryTimer = null;
+function peerRetryLoop(slotNumber) {
+  if (peerRetryTimer) clearInterval(peerRetryTimer);
+  peerRetryAt = 0;
+  peerRetryTimer = setInterval(function () {
+    if (!reconnectingAfterDrop || hasConnected) { clearInterval(peerRetryTimer); peerRetryTimer = null; return; }
+    if (Date.now() < peerRetryAt) return;
+    peerRetryAt = Date.now() + 10000;   // give each attempt up to 10 s
+    setupPeer(slotNumber);
+  }, 1000);
+}
+
+// Safety net: during a match (or while waiting for the opponent to return) keep re-joining the
+// matchmaking server whenever it dropped us, even if an attempt stalled without any event
+setInterval(function () {
+  if (hostSignal && peer && !peer.destroyed && peer.disconnected) reconnectSignalling();
+}, 5000);
+
+// ── Play while you wait: hosting keeps running in the background during a solo game ──
+var bgHosting = false;        // host is signed in and waiting, while the player plays solo
+var bgStartType = 'blank';
+var bgAsking = null;
+var hostDeclined = false;      // joiner: the host said "Not now"          // countdown timer of the "opponent joined" prompt
+
+function startTypeLabel(t) { return t === 'half-filled' ? 'Half-Filled' : 'Blank'; }
+
+// Shown in the waiting screen as soon as the host is signed in
+function offerPlayWhileWaiting() {
+  if (!isHost || hasConnected) return;
+  var $card = $('.connecting-overlay .connecting-card');
+  if (!$card.length || $card.find('.play-while-waiting').length) return;
+  var $box = $('<div class="play-while-waiting">' +
+    '<button type="button" class="play-while-waiting-btn">Play while you wait</button>' +
+    '<p>Play a level or against the bot. You\'ll be asked as soon as someone joins.</p></div>');
+  $box.find('button').on('click', startBgHosting);
+  $card.find('.cancel-connection-btn').before($box);
+}
+
+function startBgHosting() {
+  bgHosting = true;
+  bgStartType = multiplayerStartType;
+  isMultiplayer = false;          // the solo game runs as normal; the host link stays open
+  gameMode = 'regular';
+  $('.connecting-overlay').remove();
+  $('.turn-indicator').remove();
+  $('body').removeClass('mode-multiplayer mode-random mode-realTimeResource').addClass('mode-regular');
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="regular"]').addClass('selected');
+  try { window.history.replaceState({}, document.title, window.location.pathname + '?mode=regular'); } catch (e) { /* not allowed here */ }
+  showBgBanner();
+  startAnim();
+  openMainMenu('mode-regular');
+}
+
+function showBgBanner() {
+  $('.bg-wait').remove();
+  var $b = $('<div class="bg-wait" role="status"><span class="bg-wait-dot"></span>' +
+    '<span class="bg-wait-text"></span><button type="button" class="bg-wait-cancel">Cancel</button></div>');
+  $b.find('.bg-wait-text').text('Waiting for an opponent · ' + startTypeLabel(bgStartType));
+  $b.find('.bg-wait-cancel').on('click', function () {
+    showNotice('Stop waiting for an opponent? Your current game continues.', {
+      confirm: true, yesLabel: 'Stop waiting', noLabel: 'Keep waiting', onYes: stopBgHosting
+    });
+  });
+  $('body').append($b);
+}
+
+function stopBgHosting() {
+  if (bgAsking) { clearInterval(bgAsking); bgAsking = null; }
+  bgHosting = false;
+  $('.bg-wait').remove();
+  cleanup();
+  clearSessionInfo();
+  isHost = false;
+}
+
+// Someone joined while the host plays solo: ask, with a short countdown that starts the match
+// (a joining player gives up after a few seconds without a board)
+function askToStartBgMatch() {
+  if (bgAsking) return;
+  var left = 6;
+  showNotice('An opponent joined your ' + startTypeLabel(bgStartType) + ' match! Your current game will end.', {
+    confirm: true,
+    yesLabel: 'Play now (' + left + ')',
+    noLabel: 'Not now',
+    onYes: acceptBgMatch,
+    onNo: declineBgMatch
+  });
+  bgAsking = setInterval(function () {
+    left--;
+    var $yes = $('.game-notice .game-notice-btn').last();
+    if (!$yes.length) { clearInterval(bgAsking); bgAsking = null; return; }
+    $yes.text('Play now (' + Math.max(0, left) + ')');
+    if (left <= 0) $yes.trigger('click');
+  }, 1000);
+}
+
+function acceptBgMatch() {
+  if (bgAsking) { clearInterval(bgAsking); bgAsking = null; }
+  bgHosting = false;
+  $('.bg-wait').remove();
+  if (!conn || !conn.open) { showNotice('The player who joined left again.', { autoClose: 4000 }); stopBgHosting(); return; }
+  if (gameMode === 'realTimeResource') { try { rtrMode.stopRealTimeResourceGame(); } catch (e) { /* ignore */ } }
+  // Stop the solo game cleanly
+  gsap.killTweensOf(incrementDotStage);
+  $('.dot.increment').removeClass('increment');
+  $('.field').removeClass('animating');
+  $('.end.overlay, .game-notice').remove();
+  $('.modal').removeClass('active');
+  $('body').removeClass('modal-open mode-regular mode-random mode-realTimeResource').addClass('mode-multiplayer');
+  isMultiplayer = true;
+  isHost = true;
+  gameMode = 'multiplayer';
+  multiplayerStartType = bgStartType;
+  try { window.history.replaceState({}, document.title, window.location.pathname + '?mode=multiplayer'); } catch (e) { /* ignore */ }
+  hostSendOpeningBoard();
+  try { updateTurnIndicator(); } catch (e) { /* ignore */ }
+}
+
+function declineBgMatch() {
+  if (bgAsking) { clearInterval(bgAsking); bgAsking = null; }
+  // 'declined' lets newer clients explain it; 'modeSwitch' ends the match on every client
+  try { if (conn && conn.open) { conn.send({ type: 'declined' }); conn.send({ type: 'modeSwitch' }); } } catch (e) { /* ignore */ }
+  setTimeout(function () {
+    stopBgHosting();
+    showNotice('Stopped waiting for opponents. Pick Multiplayer in Game Modes to host again.', { autoClose: 5000 });
+  }, 150);
+}
+
+function showOpponentAway(on) {
+  $('.opponent-away').remove();
+  if (on) $('body').append('<div class="opponent-away" role="status">Your opponent switched away from the game. Waiting for them to come back…</div>');
+}
+
+// Tell the opponent when this tab goes to the background / comes back, and re-join the
+// matchmaking server if it dropped us meanwhile
+document.addEventListener('visibilitychange', function () {
+  var away = document.hidden;
+  if (away) wasHiddenAt = Date.now(); else lastVisibleAt = Date.now();
+  if (conn && conn.open && hasConnected) {
+    try { conn.send({ type: away ? 'away' : 'back' }); } catch (e) { /* link already gone */ }
+  }
+  if (!away) {
+    reconnectSignalling();
+    // The link often dies while the app is backgrounded, and that close is easy to miss.
+    resumePeerIfDropped();
+  }
+});
+
+// Peer came back to a match whose link is already gone: rejoin the same seat and board.
+function resumePeerIfDropped() {
+  if (!isMultiplayer || hasConnected || reconnectingAfterDrop || !matchBoardLive) return;
+  var session = getSessionInfo();
+  if (!session || session.role !== 'peer') return;
+  resumeMatch = true;
+  multiplayerStartType = session.startType || multiplayerStartType;
+  isHost = false;
+  connectionState = CONNECTION_STATES.CONNECTING;
+  showOpponentAway(false);
+  showConnectingOverlay();
+  updateConnectingOverlay("Lost the connection to your opponent. Trying to reconnect…");
+  watchForReturn(returnWait());
+  peerRetryLoop(session.slotNumber);
+}
+
+function friendlyConnectionError(type) {
+  switch (type) {
+    case 'peer-unavailable':
+      return "Couldn't reach the other player. They may have left.";
+    case 'network':
+    case 'server-error':
+    case 'socket-error':
+    case 'socket-closed':
+      return "Can't reach the matchmaking server. Check your internet connection and try again.";
+    case 'unavailable-id':
+      return 'That game slot was just taken. Please try again.';
+    case 'browser-incompatible':
+    case 'webrtc':
+      return "This browser can't connect directly to other players.";
+    default:
+      return 'Something went wrong while connecting. Please try again.';
+  }
+}
+
+function clearDropWatch() {
+  if (dropTimer) clearTimeout(dropTimer);
+  dropTimer = null;
+  reconnectingAfterDrop = false;
+}
+
+// Give the opponent `ms` to come back (longer when they said they switched away), then tell
+// the player they left
+function watchForReturn(ms) {
+  if (dropTimer) clearTimeout(dropTimer);
+  reconnectingAfterDrop = true;
+  dropTimer = setTimeout(opponentGone, ms);
+}
+
+function opponentGone() {
+  if (!reconnectingAfterDrop) return;
+  var startType = multiplayerStartType;
+  clearDropWatch();
+  resumeMatch = false;
+  opponentAway = false;
+  showOpponentAway(false);
+  hasConnected = false;
+  resetMultiplayerState();
+  $('.connecting-overlay').remove();
+  showNotice('Your opponent left the game.', {
+    confirm: true,
+    yesLabel: 'Find a new opponent',
+    noLabel: 'Single player',
+    onYes: function () {
+      cleanup();
+      clearSessionInfo();
+      multiplayerStartType = startType;
+      gameMode = 'multiplayer';
+      showConnectingOverlay();
+      updateConnectingOverlay('Looking for a new opponent…');
+      startMultiplayerConnection();
+    },
+    onNo: goSinglePlayer
+  });
+}
+
+function goSinglePlayer() {
+  clearDropWatch();
+  hasConnected = false;
+  resetMultiplayerState();
+  $('.connecting-overlay').remove();
+  isMultiplayer = false;
+  isHost = false;
+  gameMode = 'regular';
+  $('body').removeClass('mode-multiplayer mode-random').addClass('mode-regular');
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="regular"]').addClass('selected');
+  var params = new URLSearchParams(window.location.search);
+  params.set('mode', 'regular');
+  try { window.history.replaceState({}, document.title, window.location.pathname + '?' + params.toString()); } catch (e) { /* not allowed here */ }
+  startAnim();
+}
+
+// "Last updated" in the menu: the date this page was actually published (its Last-Modified
+// header, via document.lastModified) plus the build number, so you can see which version runs.
+(function showLastUpdated() {
+  var el = document.getElementById('last-updated');
+  if (!el) { document.addEventListener('DOMContentLoaded', showLastUpdated, { once: true }); return; }
+  var d = new Date(document.lastModified);
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var when = isNaN(d.getTime()) ? '' : d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  var build = el.getAttribute('data-build') || '';
+  if (when) el.textContent = 'Last updated: ' + when + (build ? ' (build ' + build + ')' : '');
+})();
 // Import Timer Utilities and getStageNumber
-import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStageNumber } from './modules/utils.js';
+import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStageNumber, recordMove, lastMoveMs, freezeTimerAtLastMove } from './modules/utils.js?v=2026112001';
 // Import Bot Logic
-import { getBotMove } from './modules/botLogic.js';
+import { getBotMove, cancelBotChoice } from './modules/botLogic.js?v=20261211g';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220f';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220m';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -19,7 +388,7 @@ import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220f';
 // import * as gameLogic from './modules/gameLogic.js';
 // import * as storage from './modules/storage.js';
 // import * as audio from './modules/audio.js';
-// import { isEven, resetTimer, stopTimer, startTimer, showTimer } from './modules/utils.js';
+// import { isEven, resetTimer, stopTimer, startTimer, showTimer } from './modules/utils.js?v=2026112001';
 
 // Dark Mode
 function screenTest(e) {
@@ -49,9 +418,6 @@ let peer, conn, sessionID;
 const MAX_LOBBIES = 10;
 let hasConnected = false;
 let connectionState = CONNECTION_STATES.DISCONNECTED;
-let rejoinMatch = false;     // peer: this connection is a return to the current board
-let matchBoardLive = false;  // a match is on the board; reconnect must restore it
-let pendingCatchUp = [];      // peer moves the host has not confirmed yet: { turn, dotIndex }
 
 // Session persistence
 function saveSessionInfo(slotNumber, role) {
@@ -108,7 +474,6 @@ let level = (myDotmination !== null) ? myDotmination.level : 1,
     stage_amount = 5,
     dot_size = 64,
     dots, // This will be our main jQuery collection of all dot elements
-    dotNeighbors = [],
     winW,
     winH,
     dotRows,
@@ -135,15 +500,30 @@ let recentBotMoves = []; // Array to keep track of recent bot moves
 
 // Variables for sound pitch progression
 let chainReactionCounter = 0;
-// One step farther waits 0.2s after the explosion that caused it. The wait is
-// never skipped, so a late step cannot pull later steps into the same moment.
 let chainAnchor = 0;
 let chainJobs = 0;
 let schedulingDepth = 0;
 let chainStepShown = 0;
 let lastChainStepEl = null;
+let dotNeighbors = [];
+let chainStyle = "ripple";
+const cellStyleOrder = ["dot", "atom", "blob"];
+let cellStyle = "dot";
+let showStageNumbers = false;
+let hapticEnabled = true;
+let localHapticClick = false;
+try {
+  const savedChain = localStorage.getItem("dotmination-chain");
+  if (savedChain === "classic" || savedChain === "ripple") chainStyle = savedChain;
+  const savedCells = localStorage.getItem("dotmination-cells");
+  if (cellStyleOrder.indexOf(savedCells) !== -1) cellStyle = savedCells;
+  showStageNumbers = localStorage.getItem("dotmination-numbers") === "1";
+  hapticEnabled = localStorage.getItem("dotmination-haptics") !== "0";
+} catch (e) {}
 const basePitch = 1.0;
 const pitchStep = 0.05; // Increase pitch by 5% each time
+const HAPTIC_TAP = 10;
+const HAPTIC_BURST = [10, 10, 10];
 
 // Add after your existing variables
 let isMultiplayer = false;
@@ -180,9 +560,10 @@ $("body").on("click", ".end .card p", function(e) {
           peerReadyForRematch = true;
         }
         
-        // 3. Visually clear overlay and show waiting state (optional)
+        // 3. Clear the overlay and say what happens next
         $(".end").remove();
-        // TODO: Optionally add a "Waiting for opponent..." message here
+        const oppReady = isHost ? peerReadyForRematch : hostReadyForRematch;
+        if (!oppReady) showRematchStatus('Rematch requested. Waiting for your opponent to accept…');
 
         // 4. Check if opponent is already ready
         if (isHost && peerReadyForRematch) {
@@ -255,8 +636,14 @@ $("body").on("click", ".end, .end .card", function(e) {
   }
 });
 
-$(".field").off("click", ".dot").on("click", ".dot", function() {
+$(".field").off("click", ".dot").on("click", ".dot", function(e) {
   let clickedDot = $(this);
+  // Solo vs the bot: a real click during the bot's turn (it "thinks" for 1 s) must not play
+  // the bot's move. The bot's own moves are synthetic clicks (isTrusted false).
+  if (!isMultiplayer && gameMode !== 'realTimeResource' && !tutorial.isTutorialActive() &&
+      currentPlayer === playerArray[0] && e && e.originalEvent && e.originalEvent.isTrusted) {
+    return;
+  }
   let clickedIndex = clickedDot.index();
 
   // <<< TUTORIAL CHECK: Call module function >>>
@@ -293,7 +680,9 @@ $(".field").off("click", ".dot").on("click", ".dot", function() {
     
     // Reset the pitch counter at the start of a new move/chain
     chainReactionCounter = 0;
+    if (!isMultiplayer && gameMode !== 'realTimeResource') recordMove(); // match time = last move
     
+    // If it's multiplayer, send the move to opponent before processing it.
     // The turn number lets the host ignore a repeat and lets us resend a move
     // it missed while its app was in the background.
     if (isMultiplayer && !isHost) {
@@ -338,6 +727,7 @@ function nextPlayer() {
     if(delayedCall) {
       delayedCall.kill();
     }
+    cancelBotChoice();
     // Only schedule bot action if not in multiplayer and not in tutorial steps 1-4
     if (!isMultiplayer && !(tutorial.isTutorialActive() && window.tutorialStep < 5) && gameMode !== 'realTimeResource') { 
       console.log("Scheduling bot action. Difficulty:", botDifficulty);
@@ -354,7 +744,8 @@ function nextPlayer() {
       // The actual call to getBotMove, which will then internally call the appropriate bot action
       // Draggable.hitTest is passed directly as it's a global from a library
       // BOT_CONSTANTS.VISUAL_FEEDBACK_DELAY was 1000
-      delayedCall = gsap.delayedCall(1, getBotMove, [currentGameState, botDifficulty, recentBotMoves, Draggable.hitTest, 1000]);
+      // 0.1s to choose, then the dashed ring shows for 0.9s, then the tap. Same 1s think as before.
+      delayedCall = gsap.delayedCall(0.1, getBotMove, [currentGameState, botDifficulty, recentBotMoves, Draggable.hitTest, 900]);
     }
   }
   $(".field").addClass(currentPlayer);
@@ -389,15 +780,172 @@ function playerClassClear() {
   return playerArray.join(" ");
 }
 
+function incrementDotStage(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
+  // Blitz is built on the ripple chain (simultaneous bursts, blocked cells), so it always uses it.
+  if (chainStyle === "ripple" || gameMode === "realTimeResource") {
+    incrementDotStageRipple(trgt, player, fromQueue, distance);
+    return;
+  }
+  incrementDotStageClassic(trgt, player);
+}
+
+function incrementDotStageClassic(trgt, player = currentPlayer) {
+  const dotIndex = trgt.index();
+  let isStage4 = trgt.hasClass('stage--4');
+
+  // --- Tutorial Step 2 Check (before stage changes) ---
+  let justCompletedStep2 = false;
+  if (window.isTutorialMode && window.tutorialStep === 2 && isStage4 && dotIndex === window.tutorialTargetDotIndex && player === 'player--2') {
+    console.log("Tutorial Step 2: Player is about to explode the target dot.");
+    justCompletedStep2 = true; // Mark completion, check will happen after animation
+    console.log("Tutorial Step 2: justCompletedStep2 flag SET to true"); // <<< ADD LOG
+  }
+  // --- End Tutorial Step 2 Check ---
+
+  // If a player is explicitly passed (for handling opponent moves),
+  // use that player. Otherwise, use the global currentPlayer.
+  const effectivePlayer = player;
+  console.log(`incrementDotStage called for index: ${trgt.index()} by effectivePlayer: ${effectivePlayer}`);
+
+  // console.log('>> index: ' + trgt.index());
+  trgt.attr("data-increment", parseInt(trgt.attr("data-increment")) - 1);
+  if (parseInt(trgt.attr("data-increment")) <= 0) {
+    trgt.removeClass("increment");
+  }
+  if (!trgt.is('[class*="stage--"]')) {
+    trgt.addClass("stage--1 " + effectivePlayer);
+    showIncrementAnimation(trgt, 1, effectivePlayer); // <<< Pass effectivePlayer to animation
+    updatePlayerScoresUI(); // <<< Update score here
+  } else {
+    for (let i = 1; i <= stage_amount; i++) {
+      var currStage = trgt.is('[class*="stage--' + i + '"]');
+      if (currStage && i < stage_amount) {
+        trgt
+          .removeClass("stage--" + i)
+          .removeClass(playerClassClear)
+          .addClass("stage--" + (i + 1) + " " + effectivePlayer);
+        showIncrementAnimation(trgt, 1, effectivePlayer); // <<< Pass effectivePlayer to animation
+        updatePlayerScoresUI(); // <<< Update score here
+        if (gameMode === 'realTimeResource') {
+          animateNextDot(effectivePlayer); // Always pass effectivePlayer in RTR mode
+        } else {
+          animateNextDot(); // Use default for other modes
+        }
+        return;
+      } else if (currStage && i == stage_amount) {
+        trgt.removeClass("stage--" + i).removeClass(playerClassClear);
+        updatePlayerScoresUI(); // <<< Update score here (dot became neutral)
+        haptic(HAPTIC_BURST);
+        let k = dots.length;
+        while (--k > -1) {
+          if (
+            Draggable.hitTest(dots[k], trgt.find(".hitarea")) &&
+            k != trgt.index()
+          ) {
+            var neighborDot = $(dots[k]); // Store neighbor dot in variable
+            neighborDot.addClass("increment");
+            neighborDot.filter(function () {
+              $(this).attr(
+                "data-increment",
+                parseInt($(this).attr("data-increment")) + 1
+              );
+            });
+            showIncrementAnimation(neighborDot, 1, effectivePlayer); 
+          }
+        }
+      }
+    }
+  }
+  if (gameMode === 'realTimeResource') {
+    animateNextDot(effectivePlayer, justCompletedStep2); // Always pass effectivePlayer in RTR mode
+  } else {
+    animateNextDot(undefined, justCompletedStep2); // Use default for other modes
+  }
+}
+
+function animateNextDot(player = currentPlayer, justCompletedStep2) {
+  if (chainStyle === "ripple" || gameMode === "realTimeResource") {
+    animateNextDotRipple(player, justCompletedStep2);
+    return;
+  }
+  animateNextDotClassic(player, justCompletedStep2);
+}
+
+function animateNextDotClassic(player = currentPlayer, justCompletedStep2) {
+  const effectivePlayer = player;
+
+  if ($(".dot.increment").length > 0) {
+    var next = $(".dot.increment").eq(0);
+    // For RTS mode, resolve chain instantly (no delay). For other modes, keep original delay.
+    if (gameMode === 'realTimeResource') {
+      gsap.delayedCall(0, incrementDotStage, [next, effectivePlayer]); 
+    } else {
+      gsap.delayedCall(0.1, incrementDotStage, [next]); 
+    }
+  } else {
+    $(".field").removeClass("animating");
+
+    // --- RTS MODE: Clear chain lock when chain is finished ---
+    if (gameMode === 'realTimeResource' && typeof rtrMode.clearActiveChainPlayerLock === 'function') {
+      rtrMode.clearActiveChainPlayerLock();
+    }
+
+    // <<< FIX: Call tutorial module completion check >>>
+    if (tutorial.isTutorialActive()) {
+        // Check if tutorial info was stored by handleTutorialDotClick
+        if (window.tutorialCheckInfo && typeof tutorial.handleTutorialCompletionCheck === 'function') {
+            console.log(`Animation complete, calling tutorial check for Step: ${window.tutorialCheckInfo.step}, Index: ${window.tutorialCheckInfo.index}`);
+            // Pass the stored step and index
+            tutorial.handleTutorialCompletionCheck(window.tutorialCheckInfo.step, window.tutorialCheckInfo.index);
+            // Clear the info after use
+            window.tutorialCheckInfo = null; // <<< ADD THIS LINE TO CLEAR INFO AFTER USE
+        } else {
+             console.log("Animation complete, but no tutorial check info found or function missing.");
+        }
+    }
+
+    /* Commented out original logic
+    if (isTutorialMode) {
+        updateTutorialFeedback();
+        checkTutorialStepCompletion();
+    }
+    */
+
+    const shouldCheckState = !isMultiplayer || isHost || !processingOpponentMove;
+
+    if (shouldCheckState) {
+       // In RTR mode, checkDotmination might still be relevant after an explosion sequence completes.
+       checkDotmination();
+    }
+
+    if (processingOpponentMove) {
+      processingOpponentMove = false;
+    }
+  }
+}
+
+function haptic(pattern) {
+  if (!hapticEnabled || pattern == null) return false;
+  try {
+    const native = navigator.notification && navigator.notification.vibrate;
+    if (typeof native === "function") {
+      native.call(navigator.notification, pattern);
+      return true;
+    }
+  } catch (e) {}
+  try {
+    if (typeof navigator.vibrate === "function") return navigator.vibrate(pattern);
+  } catch (e) {}
+  return false;
+}
+
 function rippleBounce(dot) {
-  if (typeof gsap === "undefined" || gameMode === "realTimeResource") return;
+  if (chainStyle !== "ripple" || typeof gsap === "undefined" || gameMode === "realTimeResource") return;
   const el = dot.get(0);
   if (!el) return;
   const target = (cellStyle === "blob") ? blobPipFor(el) : el;
   if (!target) return;
   gsap.killTweensOf(target);
-  // Scale the pip only. Scaling the dot shrinks its hit box, and same-row
-  // neighbors overlap by a fraction of a pixel, so those hits would be lost.
   target.classList.add("pip-bounce");
   gsap.fromTo(target, { "--pip-scale": 1 }, {
     "--pip-scale": 0.9,
@@ -414,7 +962,7 @@ function rippleBounce(dot) {
 }
 
 function showChainStep(step, player) {
-  if (gameMode === "realTimeResource" || typeof gsap === "undefined") return;
+  if (chainStyle !== "ripple" || gameMode === "realTimeResource" || typeof gsap === "undefined") return;
   const field = document.querySelector(".field");
   if (!field) return;
   const el = document.createElement("div");
@@ -436,7 +984,6 @@ function showChainStep(step, player) {
   });
 }
 
-// The step that ends the chain keeps its label readable, then fades.
 function holdLastChainStep() {
   const el = lastChainStepEl;
   if (!el || !el.isConnected || typeof gsap === "undefined") return;
@@ -517,7 +1064,7 @@ function buildDotNeighbors() {
 function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
   const originIndex = trgt.index();
   const nextDistance = distanceFromStart + 1;
-  if (dotNeighbors.length !== dots.length) buildDotNeighbors();
+  if (!dotNeighbors || dotNeighbors.length !== dots.length) buildDotNeighbors();
   const neighbors = (dotNeighbors[originIndex] || []).map((index) => $(dots[index]));
   schedulingDepth++;
   neighbors.forEach((neighbor, indexInRing) => {
@@ -531,7 +1078,7 @@ function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
   schedulingDepth--;
 }
 
-// Real-time mode: several 5-dot cells burst at the same moment, so a counter
+// Blitz: several 5-dot cells burst at the same moment, so a counter
 // is a fair exchange instead of a race. Each empties, then their waves spread
 // side by side.
 function burstTogether(list) {
@@ -551,13 +1098,7 @@ function burstTogether(list) {
   animateNextDot(list[0].player);
 }
 
-function resetChainProgress() {
-  clearChainSchedule();
-  $(".dot").attr("data-increment", "0").removeClass("increment");
-  $(".field").removeClass("animating");
-}
-
-function incrementDotStage(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
+function incrementDotStageRipple(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
   if (!fromQueue) {
     clearChainSchedule();
     chainAnchor = (typeof gsap !== "undefined") ? gsap.globalTimeline.time() : 0;
@@ -568,119 +1109,59 @@ function incrementDotStage(trgt, player = currentPlayer, fromQueue = false, dist
   rippleBounce(trgt);
 
   const dotIndex = trgt.index();
-  let isStage4 = trgt.hasClass('stage--4');
-
-  // --- Tutorial Step 2 Check (before stage changes) ---
+  let isStage4 = trgt.hasClass("stage--4");
   let justCompletedStep2 = false;
-  if (window.isTutorialMode && window.tutorialStep === 2 && isStage4 && dotIndex === window.tutorialTargetDotIndex && player === 'player--2') {
-    console.log("Tutorial Step 2: Player is about to explode the target dot.");
-    justCompletedStep2 = true; // Mark completion, check will happen after animation
-    console.log("Tutorial Step 2: justCompletedStep2 flag SET to true"); // <<< ADD LOG
+  if (window.isTutorialMode && window.tutorialStep === 2 && isStage4 && dotIndex === window.tutorialTargetDotIndex && player === "player--2") {
+    justCompletedStep2 = true;
   }
-  // --- End Tutorial Step 2 Check ---
-
-  // If a player is explicitly passed (for handling opponent moves),
-  // use that player. Otherwise, use the global currentPlayer.
   const effectivePlayer = player;
-  // Distance 1 is the blast from the click. A chain starts when that blast
-  // sets off the next explosion.
   const chainStep = distance - 1;
   if (fromQueue && chainStep > chainStepShown) {
     chainStepShown = chainStep;
     showChainStep(chainStep, effectivePlayer);
   }
-  console.log(`incrementDotStage called for index: ${trgt.index()} by effectivePlayer: ${effectivePlayer}`);
-
-  // console.log('>> index: ' + trgt.index());
   trgt.attr("data-increment", parseInt(trgt.attr("data-increment")) - 1);
-  if (parseInt(trgt.attr("data-increment")) <= 0) {
-    trgt.removeClass("increment");
-  }
+  if (parseInt(trgt.attr("data-increment")) <= 0) trgt.removeClass("increment");
   if (!trgt.is('[class*="stage--"]')) {
     trgt.addClass("stage--1 " + effectivePlayer);
-    showIncrementAnimation(trgt, 1, effectivePlayer); // <<< Pass effectivePlayer to animation
-    updatePlayerScoresUI(); // <<< Update score here
+    showIncrementAnimation(trgt, 1, effectivePlayer);
+    updatePlayerScoresUI();
   } else {
     for (let i = 1; i <= stage_amount; i++) {
       var currStage = trgt.is('[class*="stage--' + i + '"]');
       if (currStage && i < stage_amount) {
-        trgt
-          .removeClass("stage--" + i)
-          .removeClass(playerClassClear)
-          .addClass("stage--" + (i + 1) + " " + effectivePlayer);
-        showIncrementAnimation(trgt, 1, effectivePlayer); // <<< Pass effectivePlayer to animation
-        updatePlayerScoresUI(); // <<< Update score here
+        trgt.removeClass("stage--" + i).removeClass(playerClassClear).addClass("stage--" + (i + 1) + " " + effectivePlayer);
+        showIncrementAnimation(trgt, 1, effectivePlayer);
+        updatePlayerScoresUI();
         if (!fromQueue && localHapticClick) haptic(HAPTIC_TAP);
-        if (gameMode === 'realTimeResource') {
-          animateNextDot(effectivePlayer); // Always pass effectivePlayer in RTR mode
-        } else {
-          animateNextDot(); // Use default for other modes
-        }
+        animateNextDot(effectivePlayer);
         return;
       } else if (currStage && i == stage_amount) {
         trgt.removeClass("stage--" + i).removeClass(playerClassClear);
-        updatePlayerScoresUI(); // <<< Update score here (dot became neutral)
+        updatePlayerScoresUI();
         haptic(HAPTIC_BURST);
-        if (cellStyle === "blob" && blobSplat) {
-          blobSplat.play();
-        }
+        if (cellStyle === "blob" && blobSplat) blobSplat.play();
         enqueueExplosionNeighbors(trgt, effectivePlayer, distance);
       }
     }
   }
-  // A click on an empty cell falls through to here. An explosion already buzzed.
   if (!fromQueue && localHapticClick && trgt.is('[class*="stage--"]')) haptic(HAPTIC_TAP);
-  if (gameMode === 'realTimeResource') {
-    animateNextDot(effectivePlayer, justCompletedStep2); // Always pass effectivePlayer in RTR mode
-  } else {
-    animateNextDot(undefined, justCompletedStep2); // Use default for other modes
-  }
+  animateNextDot(gameMode === "realTimeResource" ? effectivePlayer : undefined, justCompletedStep2);
 }
 
-function animateNextDot(player = currentPlayer, justCompletedStep2) {
-  if (schedulingDepth > 0 || chainJobs > 0) {
-    return;
-  }
-
+function animateNextDotRipple(player = currentPlayer, justCompletedStep2) {
+  if (schedulingDepth > 0 || chainJobs > 0) return;
   $(".field").removeClass("animating");
   holdLastChainStep();
-
-    // --- RTS MODE: Clear chain lock when chain is finished ---
-    if (gameMode === 'realTimeResource' && typeof rtrMode.clearActiveChainPlayerLock === 'function') {
-      rtrMode.clearActiveChainPlayerLock();
-    }
-
-    // <<< FIX: Call tutorial module completion check >>>
-    if (tutorial.isTutorialActive()) {
-        // Check if tutorial info was stored by handleTutorialDotClick
-        if (window.tutorialCheckInfo && typeof tutorial.handleTutorialCompletionCheck === 'function') {
-            console.log(`Animation complete, calling tutorial check for Step: ${window.tutorialCheckInfo.step}, Index: ${window.tutorialCheckInfo.index}`);
-            // Pass the stored step and index
-            tutorial.handleTutorialCompletionCheck(window.tutorialCheckInfo.step, window.tutorialCheckInfo.index);
-            // Clear the info after use
-            window.tutorialCheckInfo = null; // <<< ADD THIS LINE TO CLEAR INFO AFTER USE
-        } else {
-             console.log("Animation complete, but no tutorial check info found or function missing.");
-        }
-    }
-
-    /* Commented out original logic
-    if (isTutorialMode) {
-        updateTutorialFeedback();
-        checkTutorialStepCompletion();
-    }
-    */
-
-    const shouldCheckState = !isMultiplayer || isHost || !processingOpponentMove;
-
-    if (shouldCheckState) {
-       // In RTR mode, checkDotmination might still be relevant after an explosion sequence completes.
-       checkDotmination();
-    }
-
-    if (processingOpponentMove) {
-      processingOpponentMove = false;
-    }
+  if (gameMode === "realTimeResource" && typeof rtrMode.clearActiveChainPlayerLock === "function") {
+    rtrMode.clearActiveChainPlayerLock();
+  }
+  if (tutorial.isTutorialActive() && window.tutorialCheckInfo && typeof tutorial.handleTutorialCompletionCheck === "function") {
+    tutorial.handleTutorialCompletionCheck(window.tutorialCheckInfo.step, window.tutorialCheckInfo.index);
+    window.tutorialCheckInfo = null;
+  }
+  if (!isMultiplayer || isHost || !processingOpponentMove) checkDotmination();
+  if (processingOpponentMove) processingOpponentMove = false;
 }
 
 function showIncrementAnimation(targetDot, incrementValue = 1, player = currentPlayer) {
@@ -765,6 +1246,7 @@ function checkDotmination() {
         return;
       }
       stopTimer(); 
+      freezeTimerAtLastMove(); // time of the winning move, not the end of its animation
       sound.play();
       
       console.log("CHECKDOTMINATION: Game Over. Current Player:", currentPlayer, "Game Mode:", gameMode, "Level:", level);
@@ -863,6 +1345,7 @@ function checkDotmination() {
                 '</div>';
               console.log("Appending overlay HTML...");
               $("body .container").append(overlayHTML);
+              submitWorldTime(level, lastMoveMs() != null ? lastMoveMs() : moment.duration('00:' + $('#time').html()).asMilliseconds());
               console.log("Overlay HTML appended. Overlay card count:", $('.overlay > .card').length);
               
               // Use gsap for animation if TweenMax is being phased out, otherwise ensure TweenMax is loaded and working
@@ -1015,14 +1498,12 @@ function setDots() {
 
 // Rippled
 $("body").on("click", ".rippled", function (e) {
-    if (!$(this).hasClass("disabled")) {
-      const blobClick = cellStyle === "blob" && $(this).hasClass("dot");
+  if (!$(this).hasClass("disabled")) {
+    const blobClick = cellStyle === "blob" && $(this).hasClass("dot");
     const host = blobClick ? $(".blob-layer") : $(this);
     if (!host.length) return;
     const ripple = $('<div class="ripple ripple-animate"></div>');
-    if (blobClick) {
-      ripple.css({ left: this.style.left, top: this.style.top });
-    }
+    if (blobClick) ripple.css({ left: this.style.left, top: this.style.top });
     host.append(ripple);
     setTimeout(function () {
       ripple.remove();
@@ -1045,22 +1526,25 @@ function updatePlayerIcons() {
     let player1Icon = 'fa-robot'; // Default for regular mode or normal random bot
     if (gameMode === 'random' && botDifficulty === 'smart') {
       player1Icon = 'fa-brain'; // Harder bot in random mode
+    } else if (gameMode === 'random' && botDifficulty === 'hardest') {
+      player1Icon = 'fa-skull-crossbones'; // Hardest bot in random mode
     }
-    $('.player.player--1 i').removeClass('fa-user-secret fa-robot fa-brain').addClass(player1Icon);
+    $('.player.player--1 i').removeClass('fa-user-secret fa-robot fa-brain fa-skull-crossbones').addClass(player1Icon);
 
     // Set Player 2 icon
-    $('.player.player--2 i').removeClass('fa-robot fa-brain').addClass('fa-user-secret');
+    $('.player.player--2 i').removeClass('fa-robot fa-brain fa-skull-crossbones').addClass('fa-user-secret');
 
     $('.player-indicator').remove(); // Remove any leftover MP indicators
     $('.turn-indicator').remove();   // Remove turn indicator (might be re-added by MP logic)
   } else {
     // Multiplayer: Both icons are fa-user-secret (this logic might be duplicated from updatePlayerIndicators, consider consolidating later)
-    $('.player.player--1 i').removeClass('fa-robot fa-brain').addClass('fa-user-secret');
-    $('.player.player--2 i').removeClass('fa-robot fa-brain').addClass('fa-user-secret');
+    $('.player.player--1 i').removeClass('fa-robot fa-brain fa-skull-crossbones').addClass('fa-user-secret');
+    $('.player.player--2 i').removeClass('fa-robot fa-brain fa-skull-crossbones').addClass('fa-user-secret');
   }
 }
 
 function startAnim() {
+  cancelBotChoice();
   moveAmount = 0;
   randomNumber = Math.floor(Math.random() * playerArray.length);
   // currentPlayer = "player--2"; // Original line, might need adjustment based on mode
@@ -1069,9 +1553,11 @@ function startAnim() {
   if (gameMode === 'regular') {
     botDifficulty = 'random';
     console.log("startAnim: Regular mode detected. Bot difficulty set to 'random'.");
-    currentPlayer = "player--2"; // User starts in regular mode
+    // User starts (as in DotminationVR): the board fills with the bot "on turn", then the
+    // delayed nextPlayer() after populate hands the first move to the user
+    currentPlayer = "player--1";
   } else if (gameMode === 'random') {
-    currentPlayer = "player--2"; // User starts in random mode
+    currentPlayer = "player--1"; // User starts, see above
   } else if (gameMode === 'multiplayer') {
     // currentPlayer is determined by host/peer logic and game state sync
     // For a fresh multiplayer game start (before connection), P1 might be default.
@@ -1217,12 +1703,12 @@ function fieldPopulateRandom() {
     window.history.replaceState({}, document.title, newUrl);
   }
   if (gameMode !== 'realTimeResource') { // nextPlayer not used in RTR
-    gsap.delayedCall(1,nextPlayer);
+    // The clock starts when the user can make the first move (as in DotminationVR)
+    gsap.delayedCall(1, function () { nextPlayer(); startTimer(); });
   }
   // <<< FIX: Use imported timer functions >>>
   showTimer();
   resetTimer();
-  startTimer();
   updatePlayerScoresUI(); // <<< Update scores after random population
 }
 
@@ -1279,12 +1765,12 @@ function fieldPopulateByLevel() {
   dots = $(".dot");
 
   if (gameMode !== 'realTimeResource') { // nextPlayer not used in RTR
-    gsap.delayedCall(1,nextPlayer);
+    // The clock starts when the user can make the first move (as in DotminationVR)
+    gsap.delayedCall(1, function () { nextPlayer(); startTimer(); });
   }
   // <<< FIX: Use imported timer functions >>>
   showTimer();
   resetTimer();
-  startTimer();
   updatePlayerScoresUI(); // <<< Update scores after level population
 }
 
@@ -1303,27 +1789,41 @@ function incrementColorsIndex() {
 }
 
 function paintColorGroup() {
+  // Get the HEX colors
   const hex1 = colorsArr[colorsIndex][0];
   const hex2 = colorsArr[colorsIndex][1];
-  const rgb1 = hexToRgb(hex1);
+
+  // Convert HEX to RGB using the utility function
+  const rgb1 = hexToRgb(hex1); 
   const rgb2 = hexToRgb(hex2);
 
+  // Update main colors
   gsap.to("html", {duration: 0, "--color-1": hex1});
   gsap.to("html", {duration: 0, "--color-2": hex2});
+
+  // Update RGBA variables for color 1 using RGB values
   gsap.to("html", {duration: 0, "--color-1-rgba-0": `rgba(${rgb1[0]},${rgb1[1]},${rgb1[2]},0.75)`});
   gsap.to("html", {duration: 0, "--color-1-rgba-1": `rgba(${rgb1[0]},${rgb1[1]},${rgb1[2]},0.4)`});
   gsap.to("html", {duration: 0, "--color-1-rgba-2": `rgba(${rgb1[0]},${rgb1[1]},${rgb1[2]},0.3)`});
   gsap.to("html", {duration: 0, "--color-1-rgba-3": `rgba(${rgb1[0]},${rgb1[1]},${rgb1[2]},0.2)`});
   gsap.to("html", {duration: 0, "--color-1-rgba-4": `rgba(${rgb1[0]},${rgb1[1]},${rgb1[2]},0.1)`});
   gsap.to("html", {duration: 0, "--color-1-rgba-5": `rgba(${rgb1[0]},${rgb1[1]},${rgb1[2]},0)`});
+
+  // Update RGBA variables for color 2 using RGB values
   gsap.to("html", {duration: 0, "--color-2-rgba-0": `rgba(${rgb2[0]},${rgb2[1]},${rgb2[2]},0.75)`});
   gsap.to("html", {duration: 0, "--color-2-rgba-1": `rgba(${rgb2[0]},${rgb2[1]},${rgb2[2]},0.4)`});
   gsap.to("html", {duration: 0, "--color-2-rgba-2": `rgba(${rgb2[0]},${rgb2[1]},${rgb2[2]},0.3)`});
   gsap.to("html", {duration: 0, "--color-2-rgba-3": `rgba(${rgb2[0]},${rgb2[1]},${rgb2[2]},0.2)`});
   gsap.to("html", {duration: 0, "--color-2-rgba-4": `rgba(${rgb2[0]},${rgb2[1]},${rgb2[2]},0.1)`});
   gsap.to("html", {duration: 0, "--color-2-rgba-5": `rgba(${rgb2[0]},${rgb2[1]},${rgb2[2]},0)`});
-
-  var currentColor = $('.field').hasClass('player--1') ? 1 : 2;
+  
+  var currentColor;
+  if($('.field').hasClass('player--1')) {
+    currentColor = 1;
+  } else {
+    currentColor = 2;
+  }
+  // Update the current color (use original HEX)
   gsap.to("html", {duration: 0, "--color-current": colorsArr[colorsIndex][currentColor - 1]});
   markSettingsSelection();
 }
@@ -1372,60 +1872,13 @@ $('.modal-close').on('click', function() {
 // END Modal
 
 // --- Main Menu Modal Logic ---
-const cellStyleOrder = ["dot", "atom", "blob"];
-let cellStyle = "dot";
-let showStageNumbers = false;
-let hapticEnabled = true;
-let localHapticClick = false;
-
-try {
-  const savedCells = localStorage.getItem("dotmination-cells");
-  if (cellStyleOrder.indexOf(savedCells) !== -1) cellStyle = savedCells;
-  showStageNumbers = localStorage.getItem("dotmination-numbers") === "1";
-  hapticEnabled = localStorage.getItem("dotmination-haptics") !== "0";
-} catch (e) {}
-
-function haptic(pattern) {
-  if (!hapticEnabled || pattern == null) return false;
-  try {
-    const native = navigator.notification && navigator.notification.vibrate;
-    if (typeof native === "function") {
-      native.call(navigator.notification, pattern);
-      return true;
-    }
-  } catch (e) {}
-  try {
-    if (typeof navigator.vibrate === "function") return navigator.vibrate(pattern);
-  } catch (e) {}
-  return false;
-}
-// The original Dotmination pulses: a short tap, and three short ticks on an explosion.
-const HAPTIC_TAP = 10;
-const HAPTIC_BURST = [10, 10, 10];
-
-document.addEventListener("click", function (e) {
-  if (e.target.closest(".field")) return;
-  let el = e.target.nodeType === 1 ? e.target : e.target.parentElement;
-  while (el && el !== document.documentElement) {
-    if (el.classList.contains("disabled") || el.disabled) return;
-    const style = getComputedStyle(el);
-    const before = getComputedStyle(el, "::before");
-    const pressed = el.tagName === "BUTTON" || el.tagName === "A" || el.getAttribute("role") === "button"
-      || style.cursor === "pointer"
-      || (before.cursor === "pointer" && before.pointerEvents !== "none");
-    if (pressed) {
-      haptic(HAPTIC_TAP);
-      return;
-    }
-    el = el.parentElement;
-  }
-}, true);
-
 function markSettingsSelection() {
   $(".color-swatch").removeClass("selected").attr("aria-pressed", "false");
   $(".color-swatch[data-colors='" + colorsIndex + "']").addClass("selected").attr("aria-pressed", "true");
   $(".cell-preview").removeClass("selected").attr("aria-pressed", "false");
   $(".cell-preview[data-cells='" + cellStyle + "']").addClass("selected").attr("aria-pressed", "true");
+  $(".chain-choice").removeClass("selected").attr("aria-pressed", "false");
+  $(".chain-choice[data-chain='" + chainStyle + "']").addClass("selected").attr("aria-pressed", "true");
   $(".setting-switch[data-action='numbers']").toggleClass("on", showStageNumbers).attr("aria-pressed", showStageNumbers ? "true" : "false");
   $(".setting-switch[data-action='haptics']").toggleClass("on", hapticEnabled).attr("aria-pressed", hapticEnabled ? "true" : "false");
 }
@@ -1515,12 +1968,7 @@ const blobObserver = new MutationObserver(function () {
 });
 const blobField = document.querySelector(".field");
 if (blobField) {
-  blobObserver.observe(blobField, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ["class"]
-  });
+  blobObserver.observe(blobField, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
 }
 
 function showMenuView(view) {
@@ -1536,7 +1984,7 @@ function showMenuView(view) {
   const viewEl = $(".main-menu-modal .menu-view-" + view);
   viewEl.addClass("active");
   viewEl.find(".bot-difficulty, .list--mode-regular, .multiplayer-start-options").css("display", "");
-  $(".main-menu-modal h2").text(titles[view] || "Menu");
+  $(".main-menu-modal h2").first().text(titles[view] || "Menu");
   $(".main-menu-modal").toggleClass("submenu", view !== "main");
 }
 
@@ -1558,29 +2006,54 @@ function openMainMenu(view) {
 buildColorSwatches();
 applyCellSettings();
 
-$('.main-menu-modal .menu-back').on('click', function() {
-  showMenuView("main");
+document.addEventListener("click", function (e) {
+  if (e.target.closest(".field")) return;
+  let el = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+  while (el && el !== document.documentElement) {
+    if (el.classList.contains("disabled") || el.disabled) return;
+    const style = getComputedStyle(el);
+    const before = getComputedStyle(el, "::before");
+    const pressed = el.tagName === "BUTTON" || el.tagName === "A" || el.getAttribute("role") === "button"
+      || style.cursor === "pointer"
+      || (before.cursor === "pointer" && before.pointerEvents !== "none");
+    if (pressed) {
+      haptic(HAPTIC_TAP);
+      return;
+    }
+    el = el.parentElement;
+  }
+}, true);
+
+$(".main-menu-modal .menu-back").on("click", function () { showMenuView("main"); });
+
+$(".menu-view-settings").on("click", ".color-swatch", function () {
+  selectColorGroup(Number($(this).data("colors")));
 });
 
-$('.menu-view-settings').on('click', '.color-swatch', function() {
-  selectColorGroup(Number($(this).data('colors')));
-});
-
-$('.menu-view-settings').on('click', '.cell-preview', function() {
-  const next = $(this).data('cells');
+$(".menu-view-settings").on("click", ".cell-preview", function () {
+  const next = $(this).data("cells");
   if (cellStyleOrder.indexOf(next) === -1 || next === cellStyle) return;
   cellStyle = next;
   try { localStorage.setItem("dotmination-cells", cellStyle); } catch (e) {}
   applyCellSettings();
 });
 
-$('.menu-view-settings').on('click', '.setting-switch', function() {
-  const action = $(this).data('action');
-  if (action === 'numbers') {
+$(".menu-view-settings").on("click", ".chain-choice", function () {
+  const next = $(this).data("chain");
+  if (next !== "ripple" && next !== "classic" || next === chainStyle) return;
+  chainStyle = next;
+  try { localStorage.setItem("dotmination-chain", chainStyle); } catch (e) {}
+  clearChainSchedule();
+  markSettingsSelection();
+});
+
+$(".menu-view-settings").on("click", ".setting-switch", function () {
+  const action = $(this).data("action");
+  if (action === "numbers") {
     showStageNumbers = !showStageNumbers;
     try { localStorage.setItem("dotmination-numbers", showStageNumbers ? "1" : "0"); } catch (e) {}
     applyCellSettings();
-  } else if (action === 'haptics') {
+  } else if (action === "haptics") {
     hapticEnabled = !hapticEnabled;
     try { localStorage.setItem("dotmination-haptics", hapticEnabled ? "1" : "0"); } catch (e) {}
     applyCellSettings();
@@ -1588,23 +2061,16 @@ $('.menu-view-settings').on('click', '.setting-switch', function() {
   }
 });
 
-// Open main menu modal
 $('#main-menu-btn').on('click', function(e) {
-  e.stopPropagation(); // Prevent header clicks if any
-  $('.modal').removeClass('active'); // Close any other open modals
+  e.stopPropagation();
+  $('.modal').removeClass('active');
   showMenuView("main");
   $('.main-menu-modal').addClass('active');
   $('body').addClass('modal-open');
-  // <<< ADD CHECK >>>
-  console.log("Main menu opened. 'How to Play' button exists:", $(".main-menu-modal .btn-main-menu[data-action='how-to-play']").length > 0);
-  // <<< END CHECK >>>
 });
 
-// Handle clicks on buttons inside the main menu
 $('.main-menu-modal .btn-main-menu').on('click', function() {
   const action = $(this).data('action');
-  
-  // <<< MODIFIED: Call Tutorial Module for "how-to-play" >>>
   if (action === 'how-to-play') {
     $('.main-menu-modal').removeClass('active');
     tutorial.startTutorialFlow();
@@ -1614,14 +2080,13 @@ $('.main-menu-modal .btn-main-menu').on('click', function() {
     setTimeout(() => {
       $('.profile-modal').addClass('active');
       $('body').addClass('modal-open');
-      if ($('body').hasClass('modal-open')) {
-        updateBestTime();
-      }
+      if ($('body').hasClass('modal-open')) updateBestTime();
     }, 100);
+  } else if (action === 'rankings') {
+    $('.main-menu-modal').removeClass('active');
+    setTimeout(openRankings, 100);
   } else if (action === 'settings') {
     showMenuView("settings");
-  } else if (action === 'menu-back') {
-    showMenuView("main");
   }
 });
 
@@ -1721,7 +2186,7 @@ function updateBestTime() {
 // Mode Modal
 // Include .multiplayer footer button in this selector
 $('.level, .random, .multiplayer, .rts, .mode-modal .backdrop').on('click', function(e) {
-  if ($(this).hasClass('mode-modal') || $(this).hasClass('backdrop')) {
+  if ($(this).hasClass('backdrop')) {
     $('body').removeClass('modal-open');
     return;
   }
@@ -1748,9 +2213,12 @@ $('body').on('click', '.difficulty-option', function(e) {
   // Update bot difficulty setting
   botDifficulty = $(this).data('difficulty');
 
+  // Close the modal and update game mode
+  leaveOngoingMatch('random');
   $('body').removeClass('modal-open');
-  $('.main-menu-modal, .mode-modal').removeClass('active');
   gameMode = 'random';
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="random"]').addClass('selected');
   
   // Update body classes
   $('body')
@@ -1813,6 +2281,19 @@ $('.time, .time-modal .backdrop').on('click', function(e) {
   } else {
     $('.time-modal .best-time h1').html(timeBest);
   }
+  // World best for this level (Levels mode only), from the world rankings
+  var $wb = $('.time-modal .world-best').prop('hidden', true);
+  if (gameMode === 'regular' && level > 0 && typeof loadWorldLevels === 'function') {
+    var lvlNow = level;
+    loadWorldLevels().then(function (levels) {
+      if (!levels || lvlNow !== level) return;
+      var r = levels.filter(function (x) { return x.level === lvlNow; })[0];
+      var secs = r ? Math.round(r.best / 1000) : 0;   // same 00:44 style as your best time
+      $wb.find('h1').text(r ? ('0' + Math.floor(secs / 60)).slice(-2) + ':' + ('0' + (secs % 60)).slice(-2) : 'None');
+      $wb.find('.wb-holder').text(r ? (r.meBest ? 'you' : (r.nick || 'Player')) : '');
+      $wb.prop('hidden', false);
+    });
+  }
 });
 
 $('.time-modal .wrapper').on('click', '.card', function(e) {
@@ -1864,9 +2345,7 @@ var incrementSound = new Howl({
 });
 
 var blobSplat = new Howl({
-  src: [
-    "./sounds/blob-splat.mp3"
-  ],
+  src: ["./sounds/blob-splat.mp3"],
   volume: 0.55
 });
 
@@ -2146,7 +2625,7 @@ function addShareButton() {
         document.body.removeChild(tempInput);
         
         // Show a notification
-        alert('Map URL copied to clipboard!');
+        showNotice('Map link copied to the clipboard.', { autoClose: 2500 });
       }
     });
   }
@@ -2185,11 +2664,18 @@ $(document).ready(function() {
   // Add the multiplayer button and options to the modal
   if ($('.main-menu-modal [data-mode="multiplayer"]').length === 0) {
     console.log("Adding multiplayer button to modal");
+    
+    // Get styling from an existing button
     var $existingButton = $('.main-menu-modal [data-mode="random"]');
     var buttonClass = $existingButton.attr('class');
-    var $newButton = $('<div class="' + buttonClass + '" data-mode="multiplayer"><h1><i class="fas fa-users"></i></h1><p class="text-center">Multiplayer<br></p></div>');
-    $existingButton.after($newButton);
-    if (gameMode === 'multiplayer') {
+    
+    // Create the button with matching styling
+    var $newButton = $('<div class="' + buttonClass + '" data-mode="multiplayer"><h1><i class="fas fa-users"></i></h1><p class="text-center">Multiplayer<br><!--<span class="x-small" style="position: absolute; transform: translateX(-50%);">on same WIFI</span>--></p></div>');
+    
+    // Add it after the random button
+    $('.main-menu-modal [data-mode="random"]').after($newButton);
+
+    if(gameMode === 'multiplayer') {
       $('.main-menu-modal [data-mode="multiplayer"]').addClass('selected');
     }
   }
@@ -2204,19 +2690,23 @@ $(document).ready(function() {
     cleanup();
     hasSentGameState = false; // <<< Reset this flag during cleanup
     matchBoardLive = false;
-    rejoinMatch = false;
     clearSessionInfo(); // Also clear session info here just in case
  
     multiplayerStartType = $(this).data('start-type');
     console.log("Start type selected:", multiplayerStartType);
 
-    // <<< CLOSE THE MODAL >>>
     $('.main-menu-modal, .mode-modal').removeClass('active');
     $('body').removeClass('modal-open');
 
     // Set state *after* cleanup and type selection
+    if (bgHosting) { bgHosting = false; $('.bg-wait').remove(); }
+    leaveOngoingMatch('multiplayer');
     isMultiplayer = true;
+    isHost = true;
     gameMode = 'multiplayer';
+    $('body').removeClass('mode-regular mode-random mode-realTimeResource').addClass('mode-multiplayer');
+    $('.main-menu-modal [data-mode]').removeClass('selected');
+    $('.main-menu-modal [data-mode="multiplayer"]').addClass('selected');
     
     // Update URL for multiplayer mode
     var newUrl = window.location.pathname + '?mode=multiplayer';
@@ -2298,7 +2788,10 @@ function showWaitingOverlay() {
   
   // Add click handler for the cancel button
   $('.cancel-waiting-btn').on('click', function() {
-    if (confirm('Are you sure you want to cancel waiting for an opponent?')) {
+    showNotice('Stop waiting for an opponent?', { confirm: true, yesLabel: 'Stop waiting', noLabel: 'Keep waiting', onYes: cancelWaiting });
+  });
+  function cancelWaiting() {
+    {
       resetMultiplayer();
       
       // Reset the game mode to regular
@@ -2320,7 +2813,7 @@ function showWaitingOverlay() {
       // Start a new single player game
       startAnim();
     }
-  });
+  }
 }
 
 // Add function to start multiplayer animation
@@ -2463,7 +2956,7 @@ async function startMultiplayerConnection() { // Added async
 
     console.log('slot.role:', slot.role);
     if (slot.role === 'peer') {
-      if (matchBoardLive) rejoinMatch = true;
+      if (matchBoardLive) resumeMatch = true;
       await setupPeer(slot.slotNumber); // Added await
     } else {
       await setupHost(slot.slotNumber); // Added await
@@ -2474,9 +2967,24 @@ async function startMultiplayerConnection() { // Added async
     showRetryButton();
     connectionState = CONNECTION_STATES.DISCONNECTED;
     cleanup(); // Ensure cleanup on setup failure
-    if (!(matchBoardLive && isMultiplayer)) clearSessionInfo();
+    clearSessionInfo();
   }
 }
+
+// PeerJS ids for a lobby slot. Slots 1..MAX_LOBBIES are the public lobbies shared by the
+// web game, the app and DotminationVR. Slot 0 (DC_SLOT) is the private room of a Discord
+// Activity session (modules/discord.js), so people in the same Activity always find each other.
+const DC_SLOT = 0;
+function mpId(role, startType, slot) {
+  if (slot === DC_SLOT && window.DOT_DISCORD) return `dot-${role}-dc-${window.DOT_DISCORD.room}`;
+  return `dot-${role}-${startType}-${slot}`;
+}
+
+// Discord: "Friends only" keeps matchmaking inside the Activity (no public lobbies)
+function dcFriendsOnly() {
+  try { return localStorage.getItem('dotDiscordFriendsOnly') === '1'; } catch { return false; }
+}
+let dcAliasPeer = null; // Discord host: second PeerJS id (the Activity room) next to the public one
 
 async function checkPeerAvailability(id) {
   return new Promise((resolve) => {
@@ -2517,8 +3025,8 @@ async function findAvailableSlot(desiredStartType) { // <<< Accept desiredStartT
     // Check if previous session matches desired start type
     if (previousSession.startType === desiredStartType) {
       const slotNumber = previousSession.slotNumber;
-      const hostId = `dot-host-${desiredStartType}-${slotNumber}`;
-      const peerId = `dot-peer-${desiredStartType}-${slotNumber}`;
+      const hostId = mpId('host', desiredStartType, slotNumber);
+      const peerId = mpId('peer', desiredStartType, slotNumber);
 
       // Verify if the previous slot is still valid for the desired type
       if (previousSession.role === 'host') {
@@ -2542,10 +3050,22 @@ async function findAvailableSlot(desiredStartType) { // <<< Accept desiredStartT
     }
   }
 
-  // If no valid previous session, search for new slot
+  // Discord: a friend already waiting in this Activity comes first
+  if (window.DOT_DISCORD) {
+    const dcHostFree = await checkPeerAvailability(mpId('host', desiredStartType, DC_SLOT));
+    if (!dcHostFree && await checkPeerAvailability(mpId('peer', desiredStartType, DC_SLOT))) {
+      console.log('[Discord] Friend waiting in this Activity, joining them');
+      return { slotNumber: DC_SLOT, role: 'peer' };
+    }
+    if (dcFriendsOnly()) {
+      return dcHostFree ? { slotNumber: DC_SLOT, role: 'host' } : null;
+    }
+  }
+
+  // If no valid previous session, search for new slot (public lobbies, crossplay)
   for (let i = 1; i <= MAX_LOBBIES; i++) {
-    const hostId = `dot-host-${desiredStartType}-${i}`; // ID for host with desired type
-    const peerId = `dot-peer-${desiredStartType}-${i}`; // ID for peer with desired type
+    const hostId = mpId('host', desiredStartType, i); // ID for host with desired type
+    const peerId = mpId('peer', desiredStartType, i); // ID for peer with desired type
     
     // Check if a host for the desired type already exists
     const hostAvailable = await checkPeerAvailability(hostId);
@@ -2567,18 +3087,23 @@ async function findAvailableSlot(desiredStartType) { // <<< Accept desiredStartT
   return null; // No slots available
 }
 
+let setupPeerGen = 0;
 async function setupPeer(slotNumber) { // Added async
+  const gen = ++setupPeerGen;
   cleanup();
   isHost = false;
   isMultiplayer = true;
   // Generate ID based on the chosen start type
-  sessionID = `dot-peer-${multiplayerStartType}-${slotNumber}`; 
+  sessionID = mpId('peer', multiplayerStartType, slotNumber);
   let iceServersConfig;
   let fetchSuccess = false;
 
   try {
-    updateConnectingOverlay("Fetching network configuration...");
-    const response = await fetch("https://dotmination-turn-proxy.odd-bird-4c2c.workers.dev");
+    setupStatus("Fetching network configuration...");
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const abortT = setTimeout(() => { if (ctrl) ctrl.abort(); }, 6000);
+    const response = await fetch("https://dotmination-turn-proxy.odd-bird-4c2c.workers.dev", ctrl ? { signal: ctrl.signal } : undefined)
+      .finally(() => clearTimeout(abortT));
     if (!response.ok) {
       throw new Error(`Metered.ca API Error: ${response.status} ${response.statusText}`);
     }
@@ -2587,13 +3112,16 @@ async function setupPeer(slotNumber) { // Added async
     fetchSuccess = true;
   } catch (error) {
     console.error("Failed to fetch ICE servers from Metered.ca:", error);
-    updateConnectingOverlay(`Network config error. Using fallback.`);
+    setupStatus(`Network config error. Using fallback.`);
     // Fallback to default STUN servers if Metered.ca fails
     iceServersConfig = [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun.cloudflare.com:3478' }
     ];
   }
+  // A newer attempt started while this one waited: let that one continue alone
+  if (gen !== setupPeerGen) return;
+  cleanup();
 
   peer = new Peer(sessionID, {
     host: "0.peerjs.com",
@@ -2607,25 +3135,33 @@ async function setupPeer(slotNumber) { // Added async
   peer.on("open", function() {
     // if (hasConnected) return; // This hasConnected check might be too early or managed by cleanup()
 
-    console.log("Peer PeerJS object opened with ID:", sessionID);
-    updateConnectingOverlay(`Connecting to host...`);
+    console.log("Peer PeerJS object opened with ID:", sessionID, "attempt", gen);
+    setupStatus(`Connecting to host...`);
     if (!fetchSuccess) {
         console.warn("Using fallback STUN servers for P2P connection.");
     }
 
+    if (gen !== setupPeerGen) return;
+    // Connect to the host ID matching the chosen start type.
     // Handlers go on before the channel opens, so the host's board can't arrive unheard.
-    const hostID = `dot-host-${multiplayerStartType}-${slotNumber}`;
+    const hostID = mpId('host', multiplayerStartType, slotNumber);
     conn = peer.connect(hostID);
     saveSessionInfo(slotNumber, 'peer');
     setupConnectionHandlers(conn);
   });
 
-  const thisPeer = peer;
+  peer.on("disconnected", function () { if (hasConnected) reconnectSignalling(); });
+
   peer.on("error", function(err) {
-    if (peer !== thisPeer) return;
     console.error("Peer peer error:", err);
-    updateConnectingOverlay(`Connection error: ${err.type}. Please retry.`);
+    const t = err && err.type;
+    // Mid-match: only the matchmaking server link dropped, the game link still works
+    if (hasConnected && !reconnectingAfterDrop && isSignallingError(t)) { reconnectSignalling(); return; }
+    // Reconnecting: the host may not be back yet, or the server still holds our old id. Keep trying.
+    if (reconnectingAfterDrop) { peerRetryAt = Math.min(peerRetryAt, Date.now() + 3000); return; }
+    updateConnectingOverlay(friendlyConnectionError(err && err.type));
     cleanup();
+    // A live match keeps its seat, so Retry rejoins that game instead of finding a new one.
     if (!(matchBoardLive && isMultiplayer)) clearSessionInfo();
     showRetryButton();
   });
@@ -2636,12 +3172,12 @@ async function setupHost(slotNumber) { // Added async
   isHost = true;
   isMultiplayer = true;
   // Generate ID based on the chosen start type
-  sessionID = `dot-host-${multiplayerStartType}-${slotNumber}`; 
+  sessionID = mpId('host', multiplayerStartType, slotNumber);
   let iceServersConfig;
   let fetchSuccess = false;
 
   try {
-    updateConnectingOverlay("Fetching network configuration...");
+    setupStatus("Fetching network configuration...");
     const response = await fetch("https://dotmination-turn-proxy.odd-bird-4c2c.workers.dev/");
     if (!response.ok) {
       throw new Error(`Metered.ca API Error: ${response.status} ${response.statusText}`);
@@ -2651,7 +3187,7 @@ async function setupHost(slotNumber) { // Added async
     fetchSuccess = true;
   } catch (error) {
     console.error("Failed to fetch ICE servers from Metered.ca:", error);
-    updateConnectingOverlay(`Network config error. Using fallback.`);
+    setupStatus(`Network config error. Using fallback.`);
     iceServersConfig = [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun.cloudflare.com:3478' }
@@ -2672,34 +3208,75 @@ async function setupHost(slotNumber) { // Added async
 
     console.log("Host PeerJS object opened with ID:", sessionID);
     updateConnectingOverlay(`Waiting for opponent to join...`);
+    offerPlayWhileWaiting();
      if (!fetchSuccess) {
         console.warn("Using fallback STUN servers for P2P connection.");
     }
     saveSessionInfo(slotNumber, 'host');
 
-    peer.on("connection", function(newConn) {
-      console.log("Received connection attempt");
-      // A waiting host has conn cleared and hasConnected false. An unfinished
-      // attempt must not block the player's newer one, and must not be closed
-      // by a second listener added after the drop.
+    const hostPeer = peer;
+    const onHostConnection = function(newConn, viaPeer, viaSlot) {
+      console.log("Received connection attempt", newConn.peer, newConn.connectionId);
+      
       if (conn && conn.open && hasConnected) {
         console.log("Already connected, rejecting new connection");
         newConn.close();
-        return;
+      } else {
+        // A previous attempt that never finished opening (e.g. sent while the player was
+        // offline) must not block the player's newer attempt
+        if (conn) {
+          console.log("Replacing a connection attempt that never opened");
+          const stale = conn;
+          conn = null;
+          try { stale.close(); } catch (e) { /* ignore */ }
+        }
+        conn = newConn;
+        // Listen before "open", then the returning player's board is sent from that open.
+        setupConnectionHandlers(conn);
+        // Discord host listening on two ids: keep the one this player used, drop the other
+        if (dcAliasPeer) {
+          const other = viaPeer === dcAliasPeer ? hostPeer : dcAliasPeer;
+          peer = viaPeer;
+          dcAliasPeer = null;
+          if (viaSlot !== slotNumber) {
+            sessionID = mpId('host', multiplayerStartType, viaSlot);
+            saveSessionInfo(viaSlot, 'host');
+          }
+          setTimeout(() => { try { other.destroy(); } catch (e) {} }, 0);
+        }
       }
-      if (conn) {
-        const stale = conn;
-        conn = null;
-        try { stale.close(); } catch (e) { /* ignore */ }
-      }
-      conn = newConn;
-      setupConnectionHandlers(conn);
-    });
+    };
+    hostPeer.on("connection", (c) => onHostConnection(c, hostPeer, slotNumber));
+    hostSignal = { config: { 'iceServers': iceServersConfig }, onConnection: (c, via) => onHostConnection(c, via, slotNumber) };
+
+    // Discord + public lobby: also wait under this Activity's room id, so a friend who
+    // opens the Activity later still finds us while strangers can take the public seat.
+    if (window.DOT_DISCORD && slotNumber !== DC_SLOT && !dcAliasPeer) {
+      const alias = new Peer(mpId('host', multiplayerStartType, DC_SLOT), {
+        host: "0.peerjs.com", port: 443, secure: true,
+        config: { 'iceServers': iceServersConfig }
+      });
+      dcAliasPeer = alias;
+      alias.on("open", (id) => console.log("[Discord] Also waiting for friends as", id));
+      alias.on("connection", (c) => onHostConnection(c, alias, DC_SLOT));
+      alias.on("error", (err) => {
+        console.warn("[Discord] Activity room id unavailable:", err && err.type);
+        if (dcAliasPeer === alias) dcAliasPeer = null;
+        try { alias.destroy(); } catch (e) {}
+      });
+    }
   });
+
+  const firstPeer = peer;
+  peer.on("disconnected", function () { if (peer === firstPeer && hostSignal) reconnectSignalling(); });
 
   peer.on("error", function(err) {
     console.error("Host peer error:", err);
-    updateConnectingOverlay(`Connection error: ${err.type}. Please retry.`);
+    const t = err && err.type;
+    // Once signed in (waiting, playing, or waiting for a return): a server hiccup must not end it
+    if (peer === firstPeer && hostSignal && (isSignallingError(t) || t === 'peer-unavailable')) { reconnectSignalling(); return; }
+    if (peer !== firstPeer && retiredPeers.indexOf(firstPeer) >= 0) return; // old link's sign-in, replaced
+    updateConnectingOverlay(friendlyConnectionError(err && err.type));
     cleanup();
     clearSessionInfo();
     showRetryButton();
@@ -2707,20 +3284,58 @@ async function setupHost(slotNumber) { // Added async
 }
 
 function cleanup() {
+  hostSignal = null;
+  clearRematchStatus();
+  hostReadyForRematch = false;
+  peerReadyForRematch = false;
+  if (bgHosting) { bgHosting = false; $('.bg-wait').remove(); }
+  if (signalPending) { try { signalPending.destroy(); } catch (e) {} signalPending = null; }
+  destroyRetiredPeers();
   if (conn) {
-    conn.close();
+    // Forget the link before closing it, so its 'close' event isn't taken for a dropped
+    // opponent (which would start reconnecting in the background)
+    const c = conn;
     conn = null;
+    try { c.close(); } catch (e) { /* already closed */ }
   }
   if (peer) {
     peer.destroy();
     peer = null;
+  }
+  if (dcAliasPeer) {
+    try { dcAliasPeer.destroy(); } catch (e) {}
+    dcAliasPeer = null;
   }
   hasConnected = false;
   connectionState = CONNECTION_STATES.DISCONNECTED;
 }
 
 // Add window unload handler
+// iOS often skips beforeunload: also close on pagehide so the opponent is told right away
+// Closing the game on purpose: tell the opponent first, so they don't wait for a return
+// PeerJS 1.4.7 packs messages into a Blob and converts it asynchronously before sending, so a
+// message sent while the page closes never leaves. Pack 'leaving' ahead of time and hand the
+// bytes straight to the data channel, which sends synchronously.
+let leavingBytes = null;
+try {
+  window.peerjs.util.pack({ type: 'leaving' }).arrayBuffer().then((b) => { leavingBytes = b; });
+} catch (e) { /* older browser: fall back to conn.send */ }
+function sayLeaving() {
+  try {
+    if (!(conn && conn.open && hasConnected)) return;
+    if (leavingBytes && conn.dataChannel && conn.dataChannel.readyState === 'open') conn.dataChannel.send(leavingBytes);
+    else conn.send({ type: 'leaving' });
+  } catch (e) { /* ignore */ }
+}
+window.addEventListener('pagehide', (e) => {
+  // A backgrounded app can be frozen and restored. That is not the player leaving.
+  if (e.persisted) return;
+  sayLeaving();
+  try { cleanup(); } catch (err) { /* ignore */ }
+});
+window.addEventListener('pageshow', function () { resumePeerIfDropped(); });
 window.addEventListener('beforeunload', () => {
+  sayLeaving();
   // Don't clear session info on page reload
   cleanup();
 });
@@ -2754,6 +3369,31 @@ function handleOpponentMove(dotIndex) {
   }
 }
 
+// A peer that vanishes without closing (tab killed, phone asleep, network gone) never sends
+// 'close'. Watch the WebRTC link itself: 'failed', or 'disconnected' for 8 s, counts as gone.
+// Works with any client version (no extra messages on the wire).
+function watchLink(c, onGone) {
+  var pc = c && c.peerConnection;
+  if (!pc || pc.__dotWatch) return;
+  pc.__dotWatch = true;
+  var timer = null;
+  var fired = false;
+  function gone() {
+    if (fired) return;
+    fired = true;
+    if (timer) clearTimeout(timer);
+    onGone();
+  }
+  pc.addEventListener('iceconnectionstatechange', function () {
+    var st = pc.iceConnectionState;
+    if (st === 'failed' || st === 'closed') gone();
+    else if (st === 'disconnected') {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () { if (pc.iceConnectionState === 'disconnected') gone(); }, 8000);
+    } else if (timer) { clearTimeout(timer); timer = null; }
+  });
+}
+
 // Host: hand the current board back. Does not clear the field. Safe to call twice.
 function hostSendResumeState(connection) {
   if (!connection || connection.__dotResumed || !connection.open) return;
@@ -2776,12 +3416,54 @@ function hostSendResumeState(connection) {
   hasConnected = true;
   connectionState = CONNECTION_STATES.CONNECTED;
   matchBoardLive = true;
+  clearDropWatch();
+  opponentAway = false;
+  showOpponentAway(false);
   $('.connecting-overlay').remove();
   updatePlayerScoresUI();
   try { updateTurnIndicator(); } catch (e2) { /* indicator not ready */ }
 }
 
+// Host: start the match by sending the opening board to the player who joined
+function hostSendOpeningBoard() {
+  console.log("Host sending initial game state to peer");
+  hasSentGameState = true; // Mark that initial state is sent
+  matchBoardLive = true;
+
+  // Clear the host's board FIRST using the chosen start type
+  clearPlayfield(multiplayerStartType, matchStarter); // <<< PASS THE matchStarter (should be player--1 initially) >>>
+
+  // <<< Re-read global start type just in case >>>
+  const currentStartType = multiplayerStartType; 
+
+  // Send complete game state REFLECTING THE CLEARED BOARD and including startType
+  conn.send({
+    type: 'gameState',
+    currentPlayer: currentPlayer, 
+    moveAmount: moveAmount,     
+    mapString: generateMapString(), 
+    fieldClasses: $('.field').attr('class'),
+    startType: currentStartType, // <<< Send current start type
+    matchStarter: matchStarter, // <<< Send who started this match
+    fresh: true
+  });
+
+  // Update host UI after clearing
+  updatePlayerScoresUI();
+
+  // Remove connecting overlay for host now that game state is sent
+  $('.connecting-overlay').remove();
+}
+
 function setupConnectionHandlers(connection) {
+  linkDropped = false;
+  watchLink(connection, function () {
+    if (conn !== connection) return;
+    linkDropped = true;
+    try { connection.close(); } catch (e) { /* ignore */ }
+    // close() normally fires 'close' → handleDisconnection; make sure it happens once
+    setTimeout(function () { if (conn === connection) handleDisconnection(); }, 300);
+  });
   console.log("Setting up connection handlers. isMultiplayer:", isMultiplayer, "isHost:", isHost);
   
   conn = connection;
@@ -2792,19 +3474,23 @@ function setupConnectionHandlers(connection) {
     console.log("Connection opened. isMultiplayer:", isMultiplayer, "isHost:", isHost);
     connectionState = CONNECTION_STATES.CONNECTED;
     hasConnected = true;
+    opponentAway = false;
+    showOpponentAway(false);
 
-    // A live match is restored by the host. Clearing hasSentGameState here used to
-    // make the host ignore the return and keep the waiting screen up.
+    // Match already started: the host sends the board itself. Waiting for 'ready'
+    // dropped the rejoin, because that message can arrive before this listener exists
+    // and a plain ready was ignored once the board had been sent.
     if (isHost && hasSentGameState) {
       hostSendResumeState(connection);
       return;
     }
+    clearDropWatch();
     if (!isHost) {
-      const rejoin = rejoinMatch;
-      rejoinMatch = false;
-      if (rejoin) updateConnectingOverlay("Reconnected. Restoring the match…");
+      const resume = resumeMatch;
+      resumeMatch = false;
+      if (resume) updateConnectingOverlay("Reconnected. Restoring the match…");
       else $('.connecting-overlay').remove();
-      try { connection.send(rejoin ? { type: 'ready', resume: true } : { type: 'ready' }); } catch (e) { /* channel gone */ }
+      try { connection.send(resume ? { type: 'ready', resume: true } : { type: 'ready' }); } catch (e) { /* channel gone */ }
       sendCatchUp();
     }
   });
@@ -2812,48 +3498,43 @@ function setupConnectionHandlers(connection) {
   conn.on("data", function(data) {
     console.log("Received data:", data);
 
+    if (data.type === 'leaving') {
+      // Opponent closed the game: no point waiting for a return
+      console.log("Opponent closed the game");
+      if (conn === connection) { conn = null; try { connection.close(); } catch (e) { /* ignore */ } }
+      reconnectingAfterDrop = true;
+      opponentGone();
+      return;
+    }
+
+    if (data.type === 'away' || data.type === 'back') {
+      opponentAway = data.type === 'away';
+      showOpponentAway(opponentAway && !reconnectingAfterDrop);
+      if (data.type === 'back') sendCatchUp();
+      return;
+    }
+
     if (data.type === 'ready') {
       console.log("Received ready signal");
 
-      if (isHost && hasSentGameState) {
+      // Backup for the open-handler send. A ready during a live match never starts a new board.
+      if (isHost && hasSentGameState && (data.resume || reconnectingAfterDrop)) {
         hostSendResumeState(conn);
         return;
       }
 
       // Only handle ready signal if we're the host and haven't sent game state yet
-      if (isHost && !hasSentGameState) {
-        console.log("Host sending initial game state to peer");
-        hasSentGameState = true; // Mark that initial state is sent
-        matchBoardLive = true;
-
-        // Clear the host's board FIRST using the chosen start type
-        clearPlayfield(multiplayerStartType, matchStarter); // <<< PASS THE matchStarter (should be player--1 initially) >>>
-
-        // <<< Re-read global start type just in case >>>
-        const currentStartType = multiplayerStartType; 
-
-        // Send complete game state REFLECTING THE CLEARED BOARD and including startType
-        conn.send({
-          type: 'gameState',
-          currentPlayer: currentPlayer, 
-          moveAmount: moveAmount,     
-          mapString: generateMapString(), 
-          fieldClasses: $('.field').attr('class'),
-          startType: currentStartType, // <<< Send current start type
-          matchStarter: matchStarter, // <<< Send who started this match
-          fresh: true
-        });
-
-        // Update host UI after clearing
-        updatePlayerScoresUI();
-
-        // Remove connecting overlay for host now that game state is sent
-        $('.connecting-overlay').remove();
+      if (isHost && !hasSentGameState && bgHosting) {
+        askToStartBgMatch();   // host is playing solo meanwhile: ask first
+      } else if (isHost && !hasSentGameState) {
+        hostSendOpeningBoard();
       }
     }
     // --- Handle Rematch Ready ---
     else if (data.type === 'rematchReady') {
       console.log("Received rematchReady signal");
+      const iAmReady = isHost ? hostReadyForRematch : peerReadyForRematch;
+      if (!iAmReady) showRematchInvite();
       if (isHost) {
         peerReadyForRematch = true;
         if (hostReadyForRematch) {
@@ -2875,19 +3556,24 @@ function setupConnectionHandlers(connection) {
     else if (data.type === 'gameState') {
       console.log("Received game state");
       matchBoardLive = true;
-      rejoinMatch = false;
+      clearDropWatch();
       $('.connecting-overlay').remove();
+      // A board from before a move we already played (the host was away) must not
+      // wipe that move. Send the move again; the host's next board will include it.
       if (!data.fresh && !isHost && pendingCatchUp.some(function (m) { return m.turn >= data.moveAmount; })) {
         console.log("Host is behind a move already played here");
         sendCatchUp();
         return;
       }
       pendingCatchUp = data.fresh ? [] : pendingCatchUp.filter(function (m) { return m.turn >= data.moveAmount; });
+      clearRematchStatus();
 
       // --- FIX: Stop any ongoing client-side simulation before applying authoritative state ---
       console.log("Stopping client-side simulation due to incoming gameState");
       // Use gsap.killTweensOf instead of TweenMax.killDelayedCallsTo
-      resetChainProgress();
+      gsap.killTweensOf(incrementDotStage); 
+      $(".dot.increment").removeClass("increment");
+      $(".field").removeClass("animating");
       // --- End Fix ---
 
       // <<< ADD EXPLICIT VISUAL RESET >>>
@@ -2898,8 +3584,9 @@ function setupConnectionHandlers(connection) {
       // <<< END EXPLICIT VISUAL RESET >>>
 
       // Restore game state (handles initial sync, rematch, and post-host-turn sync)
-      multiplayerStartType = data.startType; // <<< Store start type from host
-      matchStarter = data.matchStarter; // <<< Store who started this match
+      // Per-turn syncs don't carry these; keep the known values (the reconnect address uses the start type)
+      if (data.startType) multiplayerStartType = data.startType;
+      if (data.matchStarter) matchStarter = data.matchStarter;
       currentPlayer = data.currentPlayer;
       moveAmount = data.moveAmount;
       buildMapFromString(data.mapString);
@@ -2925,6 +3612,7 @@ function setupConnectionHandlers(connection) {
       // Rematch flags are now reset in 'rematchReady' handler or hostInitiateRematchStart
     }
     else if (data.type === 'move') {
+      // turn matches the board this click was made on. A repeat from a resend is ignored.
       if (typeof data.turn === 'number' && data.turn !== moveAmount) return;
       var theirTurn = isHost ? currentPlayer === 'player--2' : currentPlayer === 'player--1';
       if (!theirTurn) return;
@@ -2949,7 +3637,9 @@ function setupConnectionHandlers(connection) {
         updatePlayerScoresUI(); // <<< MOVED HERE
 
         // Stop any ongoing dot animations
-        resetChainProgress();
+        gsap.killTweensOf(incrementDotStage);
+        $(".dot.increment").removeClass("increment");
+        $(".field").removeClass("animating");
 
         // Peer shows overlay based on received winner
         showMultiplayerGameOverOverlay(data.winner);
@@ -2957,15 +3647,23 @@ function setupConnectionHandlers(connection) {
       // Host also stops local animations if they were running (e.g., simultaneous game end)
       else { 
         console.log("Host stopping animations on game over...");
-        resetChainProgress();
+        gsap.killTweensOf(incrementDotStage);
+        $(".dot.increment").removeClass("increment");
+        $(".field").removeClass("animating");
         // Host overlay is shown earlier in checkDotmination
       } 
     }
     // Handle mode switch signal from host
+    else if (data.type === 'declined') {
+      hostDeclined = true;
+    }
     else if (data.type === 'modeSwitch') {
        console.log("Received modeSwitch signal");
        if (!isHost) {
-         alert("Host changed game mode. Returning to menu.");
+         showNotice(hostDeclined
+           ? "That player can't start a match right now. You're back in single player; pick Multiplayer to find another opponent."
+           : "The host changed the game mode, so this match ended. You're back in single player.");
+         hostDeclined = false;
          resetMultiplayerState(); // Includes cleanup and clearing session
 
          // Reset the game mode to regular
@@ -2993,7 +3691,7 @@ function setupConnectionHandlers(connection) {
 
   conn.on("close", function() {
     console.log("Connection closed");
-    if (conn !== connection) return;
+    if (conn !== connection) return; // an old link we already replaced or closed ourselves
     handleDisconnection(); // Existing disconnection logic
   });
 }
@@ -3001,13 +3699,24 @@ function setupConnectionHandlers(connection) {
 // Add this at the top with other state variables
 let hasSentGameState = false;
 
-function releaseMatchLink() {
-  hasConnected = false;
+// Host: keep our game id and the board, and wait for the opponent to reconnect. The original
+// 'connection' listener from setupHost accepts them once conn is free and hasConnected is reset.
+function hostWaitForReturn() {
   connectionState = CONNECTION_STATES.CONNECTING;
-  if (!conn) return;
-  const old = conn;
-  conn = null;
-  try { old.close(); } catch (e) { /* already closed */ }
+  showOpponentAway(false);
+  showConnectingOverlay();
+  updateConnectingOverlay(opponentAway
+    ? "Your opponent switched away from the game. Waiting for them to come back…"
+    : "Your opponent disconnected. Waiting for them to come back…");
+  watchForReturn(returnWait());
+  if (conn) {
+    const old = conn;
+    conn = null;
+    try { old.close(); } catch (e) { /* already closed */ }
+  }
+  hasConnected = false;
+  destroyRetiredPeers();   // the old sign-in only carried the link that just ended
+  reconnectSignalling();
 }
 
 function handleDisconnection() {
@@ -3018,6 +3727,15 @@ function handleDisconnection() {
     return;
   }
   
+  // Host playing solo while waiting: the player who joined left before the match started
+  if (bgHosting) {
+    if (bgAsking) { clearInterval(bgAsking); bgAsking = null; $('.game-notice').remove(); }
+    conn = null;
+    hasConnected = false;
+    connectionState = CONNECTION_STATES.CONNECTING;
+    return;
+  }
+
   // If we're not in multiplayer mode, don't handle disconnection
   if (!isMultiplayer) {
     return;
@@ -3028,30 +3746,64 @@ function handleDisconnection() {
   const currentMode = urlParams.get('mode');
   const isModeSwitch = currentMode !== 'multiplayer';
   
-  if (isModeSwitch && !isHost) {
-    alert("Opponent has left the game. Click OK to return to menu.");
-    resetMultiplayerState();
-    gameMode = 'regular';
-    $('body')
-      .removeClass('mode-multiplayer')
-      .addClass('mode-regular');
-    window.history.replaceState({}, document.title, window.location.pathname + '?mode=regular');
-    startAnim();
-    return;
-  }
+  if (isModeSwitch) {
+    // This is a mode switch, handle it appropriately
+    if (isHost) {
+      // Host should show reconnection overlay
+      hostWaitForReturn();
+    } else {
+      // Peer should show alert and reset state
+      showNotice("Your opponent left the game. You're back in single player; pick Multiplayer to find a new match.");
+      resetMultiplayerState();
+      
+      // Reset the game mode to regular
+      gameMode = 'regular';
+      $('body')
+        .removeClass('mode-multiplayer')
+        .addClass('mode-regular');
+      
+      // Update URL
+      var newUrl = window.location.pathname + '?mode=regular';
+      window.history.replaceState({}, document.title, newUrl);
+      
+      // Start a new single player game
+      startAnim();
+    }
+  } else {
+    // This is likely a page reload, handle reconnection
+    console.log("Detected page reload, handling reconnection");
+    
+    if (isHost) {
+      // Host should show reconnection overlay
+      hostWaitForReturn();
+    } else {
+      // Peer should attempt to reconnect
+      connectionState = CONNECTION_STATES.CONNECTING;
+      showOpponentAway(false);
+      showConnectingOverlay();
+      updateConnectingOverlay(opponentAway
+        ? "Your opponent switched away from the game. Reconnecting when they're back…"
+        : "Lost the connection to your opponent. Trying to reconnect…");
+      watchForReturn(returnWait());
 
-  // The host's original listener accepts the next player once the seat is free.
-  // A second listener used to close that new link and leave the waiting screen up.
-  console.log(isHost ? "Host waiting for the opponent to return" : "Peer reconnecting to the host");
-  showConnectingOverlay();
-  updateConnectingOverlay(isHost ? "Peer disconnected, awaiting reconnect..." : "Reconnecting to host...");
-  releaseMatchLink();
+      // Reset connection state for reconnection
+      if (conn) {
+        const old = conn;
+        conn = null;
+        try { old.close(); } catch (e) { /* already closed */ }
+      }
+      hasConnected = false;
 
-  if (!isHost) {
-    rejoinMatch = true;
-    const sessionInfo = getSessionInfo();
-    if (sessionInfo) setupPeer(sessionInfo.slotNumber);
-    else showRetryButton();
+      // Attempt to reconnect using saved session info, continuing the same board
+      const sessionInfo = getSessionInfo();
+      if (sessionInfo) {
+        resumeMatch = true;
+        peerRetryLoop(sessionInfo.slotNumber);
+      } else {
+        // If no session info, show retry button
+        showRetryButton();
+      }
+    }
   }
 }
 
@@ -3104,7 +3856,7 @@ function resetMultiplayerState() {
   cleanup();
   clearSessionInfo();
   matchBoardLive = false;
-  rejoinMatch = false;
+  resumeMatch = false;
   pendingCatchUp = [];
   
   // Remove any overlays
@@ -3150,6 +3902,7 @@ function showConnectingOverlay() {
     // <<< ADD MULTIPLAYER STATE RESET >>>
     cleanup(); // Close PeerJS connections
     clearSessionInfo(); // Clear any saved session
+    matchBoardLive = false;
     isMultiplayer = false; // Explicitly set to false
     isHost = false; // Explicitly set to false
     multiplayerStartType = 'blank'; // <<< Reset start type
@@ -3161,9 +3914,15 @@ function showConnectingOverlay() {
       .removeClass('mode-random mode-multiplayer')
       .addClass('mode-regular');
     
+    // Update mode selection in modal
     $('.main-menu-modal [data-mode]').removeClass('selected');
     $('.main-menu-modal [data-mode="regular"]').addClass('selected');
+    
     openMainMenu('mode-regular');
+    updateLevelList(); // <<< ADD THIS CALL
+    
+    // Hide bot difficulty section
+    $('.bot-difficulty').hide();
     
     // Update URL
     window.history.replaceState({}, '', window.location.pathname);
@@ -3173,14 +3932,11 @@ function showConnectingOverlay() {
   $('.retry-connection-btn').on('click', function() {
     $(this).hide();
     $('.connecting-spinner').show();
-    const session = getSessionInfo();
-    if (matchBoardLive && session && session.role === 'peer') {
-      rejoinMatch = true;
-      multiplayerStartType = session.startType || multiplayerStartType;
-      isHost = false;
-      isMultiplayer = true;
-      updateConnectingOverlay("Reconnecting to host...");
-      setupPeer(session.slotNumber);
+    // Rejoin the match that was in progress. A fresh search looks connected on this
+    // side and leaves the host on the waiting screen.
+    if (matchBoardLive && getSessionInfo() && getSessionInfo().role === 'peer') {
+      reconnectingAfterDrop = false;
+      resumePeerIfDropped();
       return;
     }
     startMultiplayerConnection();
@@ -3291,13 +4047,39 @@ function showMultiplayerGameOverOverlay(winner) {
   $(".end.overlay").remove(); 
   $("body .container").append(overlayHtml);
 
+  // The opponent may already have asked for a rematch
+  if (isHost ? peerReadyForRematch : hostReadyForRematch) showRematchInvite();
+
   // Animation
   TweenMax.fromTo($('.overlay > .card'), 2, { alpha: 0, scale: 0 }, { alpha: 1, scale: 1, ease: Elastic.easeOut });
+}
+
+// ── Rematch messages ──
+function showRematchStatus(text) {
+  $('.rematch-status').remove();
+  $('<div class="rematch-status" role="status"></div>').text(text).appendTo('body');
+}
+function clearRematchStatus() {
+  $('.rematch-status, .rematch-invite').remove();
+  $('.end .retry').removeClass('rematch-wanted');
+}
+// The other player asked for a rematch: show it on the end card (or as a status line)
+function showRematchInvite() {
+  const $card = $('.end.overlay > .card').last();
+  if ($card.length) {
+    if (!$card.find('.rematch-invite').length) {
+      $('<div class="rematch-invite"></div>').text('Your opponent wants a rematch!').insertBefore($card.find('.retry').first());
+    }
+    $card.find('.retry').addClass('rematch-wanted');
+  } else {
+    showRematchStatus('Your opponent wants a rematch!');
+  }
 }
 
 // Add new function for host to start the rematch
 function hostInitiateRematchStart() {
   console.log("Host initiating rematch start");
+  clearRematchStatus();
   // Determine who starts the *next* match
   const nextStarter = (matchStarter === playerArray[0]) ? playerArray[1] : playerArray[0];
   matchStarter = nextStarter; // Update the global starter for the *new* match
@@ -3329,7 +4111,7 @@ function hostInitiateRematchStart() {
 }
 
 // Add direct click handlers for difficulty buttons
-$('.difficulty-option[data-difficulty="random"], .difficulty-option[data-difficulty="smart"]').on('click', function(e) {
+$('.difficulty-option[data-difficulty="random"], .difficulty-option[data-difficulty="smart"], .difficulty-option[data-difficulty="hardest"]').on('click', function(e) {
   console.log('Direct click handler - Difficulty button clicked:', $(this).data('difficulty'));
   e.preventDefault();
   e.stopPropagation();
@@ -3341,9 +4123,13 @@ $('.difficulty-option[data-difficulty="random"], .difficulty-option[data-difficu
   // Update bot difficulty setting
   botDifficulty = $(this).data('difficulty');
 
+  // Close the modal and update game mode
+  leaveOngoingMatch('random');
   $('body').removeClass('modal-open');
   $('.main-menu-modal, .mode-modal').removeClass('active');
   gameMode = 'random';
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="random"]').addClass('selected');
 
   // Update body classes
   $('body')
@@ -3358,77 +4144,52 @@ $('.difficulty-option[data-difficulty="random"], .difficulty-option[data-difficu
   startAnim();
 });
 
-// --- REFACTORED MODE MODAL HANDLERS --- 
-
-// Handler specifically for Mode Selection Buttons (Regular, Random, Multiplayer, RealTimeResource)
-$('.main-menu-modal .menu-view').on('click', '[data-mode]', function(e) {
-  // If we're currently in multiplayer mode, notify the other player before cleaning up
-  if (isMultiplayer && conn && $(this).data('mode') !== 'multiplayer') {
-    conn.send({ type: 'modeSwitch' });
-    setTimeout(() => {
+// A submenu only shows its choices. The match in progress stays as it is until a level,
+// a difficulty, or a multiplayer start type is actually chosen.
+function leaveOngoingMatch(nextMode) {
+  if (gameMode === 'realTimeResource' && nextMode !== 'realTimeResource') {
+    try { rtrMode.stopRealTimeResourceGame(); } catch (e) {}
+  }
+  if (!bgHosting && isMultiplayer && nextMode !== 'multiplayer') {
+    if (conn) {
+      try { conn.send({ type: 'modeSwitch' }); } catch (e) {}
+    }
+    setTimeout(function () {
       cleanup();
       clearSessionInfo();
       $('.connecting-overlay, .waiting-overlay').remove();
     }, 100);
+    multiplayerStartType = 'blank';
+    isHost = false;
   }
-  
+  if (nextMode !== 'multiplayer') {
+    $('.turn-indicator').remove();
+    isMultiplayer = false;
+  }
+}
+
+// --- REFACTORED MODE MODAL HANDLERS --- 
+
+// Handler specifically for Mode Selection Buttons (Regular, Random, Multiplayer, RealTimeResource)
+$('.main-menu-modal .menu-view').on('click', 'div[data-mode]', function(e) {
   const newMode = $(this).data('mode');
   console.log("Mode button clicked (div[data-mode]):", newMode);
 
-  // Stop RTR mode if switching away from it
-  if (gameMode === 'realTimeResource' && newMode !== 'realTimeResource') {
-    rtrMode.stopRealTimeResourceGame();
-  }
-
-  const previousMode = gameMode;
-  gameMode = newMode;
-
-  if (isMultiplayer && gameMode !== 'multiplayer') { 
-    multiplayerStartType = 'blank'; 
-    $('.turn-indicator').remove();
-    isMultiplayer = false; 
-  }
-
-  if (gameMode === 'multiplayer') {
+  if (newMode === 'multiplayer') {
     e.preventDefault();
-    e.stopPropagation(); 
-    isMultiplayer = true;
-    isHost = true; 
-    
-    var newUrl = window.location.pathname + '?mode=multiplayer';
-    window.history.replaceState({}, document.title, newUrl);
-    
-    $('.main-menu-modal [data-mode]').removeClass('selected');
-    $(this).addClass('selected');
+    e.stopPropagation();
     showMenuView('mode-multiplayer');
-    
-    $('body')
-      .removeClass('mode-random mode-regular mode-realTimeResource modal-open') // Added mode-realTimeResource
-      .addClass('mode-multiplayer modal-open'); 
-    
     return false;
-  } else if (gameMode === 'regular') {
+  } else if (newMode === 'regular') {
     showMenuView('mode-regular');
-    $('body')
-      .removeClass('mode-random mode-multiplayer mode-realTimeResource')
-      .addClass('mode-regular modal-open'); 
-    $('.main-menu-modal [data-mode]').removeClass('selected');
-    $(this).addClass('selected');
-    updateLevelList(); 
-    return; 
-  } else if (gameMode === 'random') {
+    updateLevelList();
+    return;
+  } else if (newMode === 'random') {
     showMenuView('mode-random');
-    botDifficulty = 'random'; 
-    $('.difficulty-option').removeClass('selected');
-    $('.difficulty-option[data-difficulty="random"]').addClass('selected');
-    $('body')
-      .removeClass('mode-regular mode-multiplayer mode-realTimeResource')
-      .addClass('mode-random modal-open'); 
-    $('.main-menu-modal [data-mode]').removeClass('selected');
-    $(this).addClass('selected');
-  } else if (gameMode === 'realTimeResource') {
+    return;
+  } else if (newMode === 'realTimeResource') {
     // Blitz: show its options first; "Play Blitz" starts the match.
-    gameMode = previousMode; // the current game keeps running until then
+    // The match in progress keeps running until then.
     $('.main-menu-modal [data-mode]').removeClass('selected');
     $(this).addClass('selected');
     showMenuView('mode-blitz');
@@ -3462,6 +4223,7 @@ $('.main-menu-modal .menu-view-mode-blitz').on('click', '.blitz-opt', function (
 $('.main-menu-modal .menu-view-mode-blitz').on('click', '.btn-play-blitz', function (e) {
   e.preventDefault();
   e.stopPropagation();
+  leaveOngoingMatch('realTimeResource');
   gameMode = 'realTimeResource';
   $('body')
     .removeClass('mode-regular mode-random mode-multiplayer modal-open')
@@ -3478,16 +4240,20 @@ $('.main-menu-modal .menu-view-mode-blitz').on('click', '.btn-play-blitz', funct
 // Handler specifically for Level Selection Buttons
 $('.main-menu-modal .menu-view').on('click', '.btn-level', function(e) {
   console.log("Level button clicked:", $(this).data('level'));
+  leaveOngoingMatch('regular');
   gameMode = 'regular';
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="regular"]').addClass('selected');
   level = $(this).data('level');
   $('.level-value').html(level);
   
   var newUrl = window.location.pathname + '?mode=regular&level=' + level;
   window.history.replaceState({}, document.title, newUrl);
   
-  $('.btn-level').removeClass('selected'); 
+  $('.btn-level').removeClass('selected');
   $(this).addClass('selected');
 
+  // Set correct body class for regular mode
   $('body').removeClass('mode-random mode-multiplayer modal-open').addClass('mode-regular');
   $('.main-menu-modal, .mode-modal').removeClass('active');
   
@@ -3497,7 +4263,7 @@ $('.main-menu-modal .menu-view').on('click', '.btn-level', function(e) {
 // --- END REFACTORED MODE MODAL HANDLERS ---
 
 // Register Service Worker for PWA
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && !window.DOT_DISCORD) { // no offline cache inside Discord's proxy
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js')
       .then(registration => {
@@ -3561,13 +4327,17 @@ $(document).ready(function() {
   });
 
   $('#btn-quit-tutorial').on('click', function() {
-    console.log("Quit tutorial button clicked. Tutorial object:", tutorial);
-    tutorial.quitTutorial(); // This calls tutorial.endTutorial() internally
+    console.log("Quit tutorial button clicked.");
+    try {
+      tutorial.quitTutorial(); // This calls tutorial.endTutorial() internally
+    } catch (e) {
+      console.warn('Quit tutorial failed, closing it anyway', e);
+      try { tutorial.endTutorial(); } catch (e2) { /* already closed */ }
+    }
     transitionToLevel1AfterTutorial();
   });
   $('#btn-start-level-1').on('click', function() {
     console.log("#btn-start-level-1 clicked. Attempting to end tutorial and transition to Level 1.");
-    console.log("Tutorial object before calling endTutorial:", tutorial); // <<< ADD THIS LOG
     tutorial.endTutorial(); // Module function to clean up tutorial state/UI
     transitionToLevel1AfterTutorial();
   });
@@ -3580,8 +4350,11 @@ $(document).ready(function() {
 function transitionToLevel1AfterTutorial() {
     level = 1;
     gameMode = 'regular';
-    var newUrl = window.location.pathname + '?mode=regular&level=1';
-    window.history.replaceState({}, document.title, newUrl);
+    // Keep Discord's Activity params (frame_id, instance_id, …) in the URL when switching to Level 1
+    var params = new URLSearchParams(window.location.search);
+    params.set('mode', 'regular');
+    params.set('level', '1');
+    try { window.history.replaceState({}, document.title, window.location.pathname + '?' + params.toString()); } catch (e) { /* not allowed here */ }
     $('body').removeClass('mode-random mode-multiplayer').addClass('mode-regular');
     $('.level-value').html(level);
     $('.main-menu-modal [data-mode]').removeClass('selected');
@@ -3672,8 +4445,233 @@ try {
         startAnim(); 
     }
 
-    tutorial.checkStartTutorial(); // Now, check if tutorial should overlay this default game.
+    tutorial.checkStartTutorial(); // Now, check if tutorial should overla
+
 } catch (e) {
     console.error("Error initializing or starting tutorial module:", e);
     // Handle error appropriately, maybe show a message to the user
+}
+
+// ========================================
+// Live activity + World Rankings (optional extras via lib/vivido-hub.js).
+// If the service is unreachable or paused, these simply stay hidden.
+// ========================================
+var Hub = window.VividoHub || null;
+
+// Only what's really happening: picking Multiplayer in the menu is not "waiting" yet
+function hubState() {
+  if (isMultiplayer && (hasConnected || reconnectingAfterDrop)) return 'playing';
+  if ((isMultiplayer || bgHosting) && isHost && hostSignal && !hasConnected) {
+    // Hosting and signed in (also while playing solo meanwhile): others can join,
+    // unless Discord "only people in this call" is on
+    const t = bgHosting ? bgStartType : multiplayerStartType;
+    const isPublic = !(window.DOT_DISCORD && dcFriendsOnly());
+    const known = t === 'blank' || t === 'half-filled';
+    return isPublic && known ? 'waiting:' + t : 'searching';
+  }
+  return 'solo';
+}
+
+const START_TYPE_LABEL = { 'blank': 'Blank Start', 'half-filled': 'Half-Filled Start' };
+
+// Join the waiting player: the same steps as Game Modes → Multiplayer → start type
+function joinWaitingMatch(type) {
+  openMainMenu('main');
+  $('.main-menu-modal [data-mode="multiplayer"]').first().trigger('click');
+  setTimeout(function () {
+    $('.start-type-option[data-start-type="' + type + '"]').first().trigger('click');
+  }, 150);
+}
+
+function submitWorldTime(lvl, ms) {
+  if (!Hub || !(ms > 0)) return;
+  Hub.submitScore(lvl, ms).then(function (r) {
+    if (!r || !r.rank) return;
+    loadWorldLevels(true);   // a new world best shows right away in the Time panel / rankings
+    var $card = $('.end.overlay > .card').last();
+    if (!$card.length) return;
+    $card.find('.world-rank').remove();
+    $('<p class="world-rank"></p>')
+      .text('World rank #' + r.rank + ' of ' + r.total + ' on level ' + lvl)
+      .insertAfter($card.find('.level-goals').first());
+  });
+}
+
+var rankTab = 'level';      // 'level' (list of levels / one level) or 'all' (most levels)
+var rankLevel = 0;          // 0 = the list of levels, N = level N's top 10
+
+// World best per level (only levels somebody has finished), cached 2 min; also used by the Time panel
+var worldLevels = null, worldLevelsAt = 0, worldLevelsReq = null;
+function loadWorldLevels(force) {
+  if (!Hub || !Hub.levels) return Promise.resolve(null);
+  if (!force && worldLevels && Date.now() - worldLevelsAt < 120000) return Promise.resolve(worldLevels);
+  if (worldLevelsReq) return worldLevelsReq;
+  worldLevelsReq = Hub.levels().then(function (j) {
+    worldLevelsReq = null;
+    if (j && j.levels) { worldLevels = j.levels; worldLevelsAt = Date.now(); }
+    return j && j.levels ? worldLevels : null;
+  });
+  return worldLevelsReq;
+}
+
+// A level you can play now: every level up to your furthest unlocked one (as in the level list)
+function levelUnlocked(n) {
+  return n === 1 || !!(levelsArray && levelsArray['level' + n] !== undefined);
+}
+
+function playLevelFromRankings(n) {
+  if (isMultiplayer || !levelUnlocked(n)) return;
+  $('.rankings-modal').removeClass('active');
+  gameMode = 'regular';
+  level = n;
+  $('.level-value').html(level);
+  window.history.replaceState({}, document.title, window.location.pathname + '?mode=regular&level=' + level);
+  $('body').removeClass('mode-random mode-multiplayer modal-open').addClass('mode-regular');
+  startAnim();
+}
+
+function playButton(n) {
+  if (isMultiplayer) return $('<span class="rank-lv-play"></span>');
+  if (!levelUnlocked(n)) return $('<span class="rank-lv-play rank-locked"><i class="fas fa-lock"></i></span>');
+  return $('<button type="button" class="rank-lv-play" aria-label="Play level ' + n + '"><i class="fas fa-play"></i></button>')
+    .on('click', function (e) { e.stopPropagation(); playLevelFromRankings(n); });
+}
+
+function renderRankList(rows, mine, fmtRow) {
+  var $list = $('.rankings-modal .rank-list').empty();
+  rows.forEach(function (r, i) {
+    $('<li></li>').toggleClass('me', !!r.me)
+      .append($('<span class="rank-pos"></span>').text('#' + (i + 1)))
+      .append($('<span class="rank-name"></span>').text(r.nick || 'Player'))
+      .append($('<span class="rank-val"></span>').text(fmtRow(r)))
+      .appendTo($list);
+  });
+  if (mine && !rows.some(function (r) { return r.me; })) {
+    $('<li class="me gap"></li>')
+      .append($('<span class="rank-pos"></span>').text('#' + mine.rank))
+      .append($('<span class="rank-name"></span>').text('You'))
+      .append($('<span class="rank-val"></span>').text(fmtRow(mine)))
+      .appendTo($list);
+  }
+}
+
+function renderLevelsList(levels) {
+  var $ul = $('.rankings-modal .rank-levels').empty();
+  levels.forEach(function (r) {
+    var $li = $('<li class="rank-lv"></li>').toggleClass('selected', gameMode === 'regular' && r.level === level)
+      .append($('<span class="rank-lv-num"></span>').text(r.level))
+      .append($('<span class="rank-lv-best"></span>')
+        .append($('<b></b>').text(Hub.fmtMs(r.best)))
+        .append($('<small></small>').text(r.meBest ? 'you' : (r.nick || 'Player'))))
+      .append($('<span class="rank-lv-you"></span>').toggleClass('me', r.mine != null)
+        .text(r.mine != null ? Hub.fmtMs(r.mine) + ' #' + r.rank : '–'))
+      .append(playButton(r.level))
+      .on('click', function () { rankLevel = r.level; loadRankings(); });
+    $ul.append($li);
+  });
+}
+
+function loadRankings() {
+  var $m = $('.rankings-modal');
+  var $status = $m.find('.rank-status').text('Loading…');
+  var list = rankTab === 'level' && !rankLevel;
+  $m.find('.rank-list, .rank-levels').empty();
+  $m.find('.rank-levels-head').prop('hidden', true);
+  $m.find('.rank-level-head').prop('hidden', !(rankTab === 'level' && rankLevel));
+  $m.find('.rank-level-label').text('Level ' + rankLevel);
+  $m.find('.rank-play').replaceWith(rankLevel && !isMultiplayer && levelUnlocked(rankLevel)
+    ? $('<button type="button" class="rank-play">Play <i class="fas fa-arrow-right"></i></button>')
+        .on('click', function () { playLevelFromRankings(rankLevel); })
+    : $('<span class="rank-play"></span>').text(rankLevel && !isMultiplayer ? 'Locked' : ''));
+  if (!Hub) { $status.text("World rankings aren't available right now."); return; }
+  var req = list ? loadWorldLevels(true) : rankTab === 'level' ? Hub.top(rankLevel) : Hub.overall();
+  req.then(function (j) {
+    if (!j) {
+      $status.text(Hub.paused
+        ? 'World rankings are resting until tomorrow (free daily limit reached).'
+        : "World rankings aren't available right now. Try again later.");
+      return;
+    }
+    if (list) {
+      renderLevelsList(j);
+      $m.find('.rank-levels-head').prop('hidden', !j.length);
+      $status.text(j.length ? 'Tap a level for its top 10.' : 'No times yet. Win a level to be the first!');
+    } else if (rankTab === 'level') {
+      renderRankList(j.top || [], j.me, function (r) { return Hub.fmtMs(r.ms); });
+      $status.text(j.total ? (j.total + (j.total === 1 ? ' player has' : ' players have') + ' finished this level')
+        : 'No times yet for this level. Be the first!');
+    } else {
+      renderRankList(j.top || [], j.me, function (r) { return r.levels + (r.levels === 1 ? ' level' : ' levels'); });
+      $status.text(j.players ? (j.players + ' players in the rankings') : 'No one in the rankings yet. Win a level to get in!');
+    }
+  });
+}
+
+function openRankings() {
+  $('.modal').removeClass('active');
+  rankLevel = 0;
+  $('#rank-nick-input').val(Hub ? Hub.getNick() : '');
+  $('.rankings-modal').addClass('active');
+  $('body').addClass('modal-open');
+  loadRankings();
+}
+
+$('.rankings-modal .rank-tab').on('click', function () {
+  rankTab = $(this).data('tab');
+  rankLevel = 0;
+  $('.rankings-modal .rank-tab').removeClass('active');
+  $(this).addClass('active');
+  loadRankings();
+});
+$('.rankings-modal .rank-back').on('click', function () { rankLevel = 0; loadRankings(); });
+$('.rankings-modal .rank-nick-save').on('click', function () {
+  if (!Hub) return;
+  var n = String($('#rank-nick-input').val() || '').trim();
+  if (n.length < 2) { $('.rankings-modal .rank-status').text('Use at least 2 characters.'); return; }
+  Hub.setNick(n).then(function (r) {
+    $('.rankings-modal .rank-status').text(r ? 'Saved. Your name shows in the rankings.' : 'Saved on this device; it will be sent with your next time.');
+    if (r) loadRankings();
+  });
+});
+$('.rankings-modal .backdrop').on('click', function () {
+  $('.rankings-modal').removeClass('active');
+  $('body').removeClass('modal-open');
+});
+
+if (Hub) {
+  Hub.init('dotmination');
+  setInterval(function () { Hub.setState(hubState()); }, 2000);
+  Hub.onChange(function (c) {
+    var text = c ? Hub.liveText(c) : '';
+    $('.hub-live').text(text).prop('hidden', !text);
+    // Someone is hosting a match you can join right now (and you're not in one yourself)
+    var open = c ? Hub.joinable(c) : {};
+    var free = false;
+    try { free = hubState() === 'solo' && !(window.DOT_DISCORD && dcFriendsOnly()); } catch (e) { /* state not ready yet */ }
+    var types = Object.keys(open).sort(function (a, b) { return open[b] - open[a]; });
+    var best = free ? types[0] : null;
+    if (best) {
+      var n = open[best];
+      $('.hub-invite-text').text((n === 1 ? 'A player is' : n + ' players are') + ' waiting for a ' +
+        (START_TYPE_LABEL[best] || best) + ' match.');
+      $('.hub-join-btn').data('start-type', best);
+    }
+    $('.hub-invite').prop('hidden', !best);
+    // Start Type cards: show where someone is waiting
+    $('.start-type-option').each(function () {
+      var t = $(this).data('start-type');
+      var $b = $(this).find('.waiting-badge');
+      if (!$b.length) $b = $('<span class="waiting-badge" hidden></span>').appendTo(this);
+      $b.text(open[t] ? (open[t] === 1 ? '1 player waiting' : open[t] + ' players waiting') : '').prop('hidden', !open[t]);
+    });
+  });
+  // Bound on the button itself: the menu stops clicks from bubbling up to document
+  $('.hub-join-btn').on('click', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var t = $(this).data('start-type');
+    if (t) joinWaitingMatch(t);
+  });
+  // Opening the menu or Game Modes: get fresh numbers so the invite is current
+  $('#main-menu-btn, .main-menu-modal .btn-main-menu[data-action="mode"]').on('click', function () { Hub.refresh(); });
 }

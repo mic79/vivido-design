@@ -380,7 +380,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove, cancelBotChoice } from './modules/botLogic.js?v=20261211g';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220m';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -781,7 +781,8 @@ function playerClassClear() {
 }
 
 function incrementDotStage(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
-  if (chainStyle === "ripple") {
+  // Blitz is built on the ripple chain (simultaneous bursts, blocked cells), so it always uses it.
+  if (chainStyle === "ripple" || gameMode === "realTimeResource") {
     incrementDotStageRipple(trgt, player, fromQueue, distance);
     return;
   }
@@ -863,7 +864,7 @@ function incrementDotStageClassic(trgt, player = currentPlayer) {
 }
 
 function animateNextDot(player = currentPlayer, justCompletedStep2) {
-  if (chainStyle === "ripple") {
+  if (chainStyle === "ripple" || gameMode === "realTimeResource") {
     animateNextDotRipple(player, justCompletedStep2);
     return;
   }
@@ -1021,9 +1022,14 @@ function clearChainSchedule() {
 }
 
 function delayForHop(distance, indexInRing) {
-  if (gameMode === "realTimeResource" || distance <= 0) return 0;
-  const hop = 0.18;
-  const stagger = 0.07;
+  if (distance <= 0) return 0;
+  // The click and the first cell it sets off happen together. The wave
+  // then runs outward as a short cascade, so a ring flows instead of
+  // popping as one block after a pause. Real-time mode runs it faster,
+  // but still slow enough to follow.
+  const rtr = gameMode === "realTimeResource";
+  const hop = rtr ? 0.12 : 0.18;
+  const stagger = rtr ? 0.03 : 0.07;
   if (distance === 1 && indexInRing === 0) return 0;
   if (typeof gsap === "undefined") return hop;
   const elapsed = gsap.globalTimeline.time() - chainAnchor;
@@ -1040,11 +1046,14 @@ function buildDotNeighbors() {
     boxes.push({ l: left, r: left + dot_size, t: top, b: top + dot_size });
   });
   const inset = dot_size * 0.005;
+  // Blitz can block cells: they take no part in chains.
+  const blocked = dots.map(function () { return this.classList.contains("rtr-blocked"); }).get();
   dotNeighbors = boxes.map((origin, index) => {
+    if (blocked[index]) return [];
     const hit = { l: origin.l - inset, r: origin.r + inset, t: origin.t - inset, b: origin.b + inset };
     const list = [];
     for (let k = 0; k < boxes.length; k++) {
-      if (k === index) continue;
+      if (k === index || blocked[k]) continue;
       const box = boxes[k];
       if (!(box.r < hit.l || box.l > hit.r || box.b < hit.t || box.t > hit.b)) list.push(k);
     }
@@ -1067,6 +1076,26 @@ function enqueueExplosionNeighbors(trgt, effectivePlayer, distanceFromStart) {
     gsap.delayedCall(delay, incrementDotStage, [neighbor, effectivePlayer, true, nextDistance]);
   });
   schedulingDepth--;
+}
+
+// Blitz: several 5-dot cells burst at the same moment, so a counter
+// is a fair exchange instead of a race. Each empties, then their waves spread
+// side by side.
+function burstTogether(list) {
+  clearChainSchedule();
+  chainAnchor = (typeof gsap !== "undefined") ? gsap.globalTimeline.time() : 0;
+  $(".field").addClass("animating");
+  haptic(HAPTIC_BURST);
+  schedulingDepth++;
+  list.forEach(function (item) {
+    item.dot.removeClass("stage--" + stage_amount).removeClass(playerClassClear);
+  });
+  list.forEach(function (item) {
+    enqueueExplosionNeighbors(item.dot, item.player, 0);
+  });
+  schedulingDepth--;
+  updatePlayerScoresUI();
+  animateNextDot(list[0].player);
 }
 
 function incrementDotStageRipple(trgt, player = currentPlayer, fromQueue = false, distance = 0) {
@@ -1172,7 +1201,9 @@ function showIncrementAnimation(targetDot, incrementValue = 1, player = currentP
   });
 
   if (incrementSound) {
-    const currentPitch = basePitch + (chainReactionCounter * pitchStep);
+    let currentPitch = basePitch + (chainReactionCounter * pitchStep);
+    // Blitz chains can run 60+ steps late in a match: stop rising at one octave.
+    if (gameMode === 'realTimeResource') currentPitch = Math.min(currentPitch, 2);
     incrementSound.rate(currentPitch);
     incrementSound.play();
     chainReactionCounter++;
@@ -1941,7 +1972,14 @@ if (blobField) {
 }
 
 function showMenuView(view) {
-  const titles = { main: "Menu", settings: "Settings", "mode-regular": "Levels", "mode-random": "Random", "mode-multiplayer": "Multiplayer" };
+  const titles = {
+    main: "Menu",
+    settings: "Settings",
+    "mode-regular": "Levels",
+    "mode-random": "Random",
+    "mode-multiplayer": "Multiplayer",
+    "mode-blitz": "Blitz"
+  };
   $(".main-menu-modal .menu-view").removeClass("active");
   const viewEl = $(".main-menu-modal .menu-view-" + view);
   viewEl.addClass("active");
@@ -2157,8 +2195,10 @@ $('.level, .random, .multiplayer, .rts, .mode-modal .backdrop').on('click', func
   const view = $(this).hasClass('level') ? 'mode-regular'
     : $(this).hasClass('random') ? 'mode-random'
     : $(this).hasClass('multiplayer') ? 'mode-multiplayer'
+    : $(this).hasClass('rts') ? 'mode-blitz'
     : 'main';
   openMainMenu(view);
+  if (view === 'mode-blitz') renderBlitzOptions();
 });
 
 // Update difficulty option handler to match level selection pattern
@@ -4148,22 +4188,53 @@ $('.main-menu-modal .menu-view').on('click', 'div[data-mode]', function(e) {
     showMenuView('mode-random');
     return;
   } else if (newMode === 'realTimeResource') {
-    leaveOngoingMatch('realTimeResource');
-    gameMode = newMode;
-    // No specific sub-options for RTR mode in the modal currently
-    // Close modal and start game
-    $('body')
-      .removeClass('mode-regular mode-random mode-multiplayer modal-open')
-      .addClass('mode-realTimeResource'); 
+    // Blitz: show its options first; "Play Blitz" starts the match.
+    // The match in progress keeps running until then.
     $('.main-menu-modal [data-mode]').removeClass('selected');
     $(this).addClass('selected');
-    $('.main-menu-modal, .mode-modal').removeClass('active');
-    $('body').removeClass('modal-open');   // Remove modal-open class
-    var newUrl = window.location.pathname + '?mode=realTimeResource';
-    window.history.replaceState({}, document.title, newUrl);
-    startAnim(); // This will trigger rtrMode.startRealTimeResourceGame()
-    return; 
+    showMenuView('mode-blitz');
+    renderBlitzOptions();
+    return;
   }
+});
+
+// --- Blitz options -----------------------------------------------------------
+function renderBlitzOptions() {
+  const opts = rtrMode.getBlitzOptions();
+  $('.blitz-options .blitz-opt').each(function () {
+    const key = $(this).data('key');
+    const value = String($(this).data('value'));
+    $(this).toggleClass('selected', String(opts[key]) === value);
+  });
+  $('.blitz-options .blitz-group--fill').toggle(opts.board === 'prefilled');
+  $('.blitz-options .blitz-group').each(function () {
+    const sel = $(this).find('.blitz-opt.selected');
+    $(this).find('.blitz-note').text(sel.data('note') || '');
+  });
+}
+
+$('.main-menu-modal .menu-view-mode-blitz').on('click', '.blitz-opt', function (e) {
+  e.preventDefault();
+  e.stopPropagation();
+  rtrMode.setBlitzOption($(this).data('key'), String($(this).data('value')));
+  renderBlitzOptions();
+});
+
+$('.main-menu-modal .menu-view-mode-blitz').on('click', '.btn-play-blitz', function (e) {
+  e.preventDefault();
+  e.stopPropagation();
+  leaveOngoingMatch('realTimeResource');
+  gameMode = 'realTimeResource';
+  $('body')
+    .removeClass('mode-regular mode-random mode-multiplayer modal-open')
+    .addClass('mode-realTimeResource');
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="realTimeResource"]').addClass('selected');
+  $('.main-menu-modal, .mode-modal').removeClass('active');
+  var newUrl = window.location.pathname + '?mode=realTimeResource';
+  window.history.replaceState({}, document.title, newUrl);
+  rtrMode.stopRealTimeResourceGame();
+  startAnim(); // This will trigger rtrMode.startRealTimeResourceGame()
 });
 
 // Handler specifically for Level Selection Buttons
@@ -4334,7 +4405,14 @@ try {
         stopTimerFunc: stopTimer,
         animateNextDotFunc: animateNextDot,
         setDotsFunc: setDots,
-        buildMapFromStringFunc: buildMapFromString
+        buildMapFromStringFunc: buildMapFromString,
+        burstTogetherFunc: burstTogether,
+        rebuildDotNeighborsFunc: buildDotNeighbors,
+        resetChainSoundFunc: function () { chainReactionCounter = 0; }, // each move's sound starts at the base pitch
+        getDotNeighborsFunc: function () {
+          if (dotNeighbors.length !== dots.length) buildDotNeighbors();
+          return dotNeighbors;
+        }
     });
 
     // Ensure a game state is loaded BEFORE checking for the tutorial, 

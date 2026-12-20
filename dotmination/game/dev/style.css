@@ -69,12 +69,7 @@ body.dark-mode {
   color: white;
 }
 
-/*@media (prefers-color-scheme: dark) {
-  body {
-    background: darkslategrey;
-    color: white;
-  }
-}*/
+
 
 h1 {
   margin-bottom: 20px;
@@ -108,12 +103,7 @@ a {
   transition: 0.3s box-shadow;
 }
 
-/*@media (prefers-color-scheme: dark) {
-  .card {
-    background: darkslategrey;
-    color: white;
-  }
-}*/
+
 
 .dark-mode .card {
   background: darkslategrey;
@@ -170,11 +160,7 @@ a {
   background: rgba(47, 79, 79, 0.8);
 }
 
-/*@media (prefers-color-scheme: dark) {
-  .overlay {
-    background: rgba(47, 79, 79, 0.8);
-  }
-}*/
+
 
 .overlay.end {
   text-transform: uppercase;
@@ -408,6 +394,7 @@ a {
   background: #f2f2f2;
   z-index: 99999;
 }
+
 .menu ul {
   list-style: none;
   margin: 0;
@@ -418,6 +405,7 @@ a {
   align-items: center;
   justify-content: center;
 }
+
 .menu li {
   margin: 0.5rem 0;
   padding: 1rem;
@@ -425,9 +413,8 @@ a {
   font-size: 18px;
   text-align: center;
 }
-.menu .version {
 
-}
+.menu .version {}
 
 header {
   position: relative;
@@ -555,7 +542,8 @@ footer .time i {
 }
 
 footer .multiplayer {
-  display: none; /* Hidden by default */
+  display: none;
+  /* Hidden by default */
   cursor: pointer;
 }
 
@@ -576,12 +564,14 @@ footer .multiplayer {
 }
 
 .mode-multiplayer footer .multiplayer {
-  display: block; /* Show multiplayer button in MP mode */
+  display: block;
+  /* Show multiplayer button in MP mode */
 }
 
 .mode-regular footer .multiplayer,
 .mode-random footer .multiplayer {
-  display: none; /* Hide multiplayer button in SP modes */
+  display: none;
+  /* Hide multiplayer button in SP modes */
 }
 
 .container {
@@ -780,7 +770,6 @@ footer .multiplayer {
   opacity: 1;
 }
 
-/* Dashed ring from DotminationVR's bot-choice mark: radius 30, dash 6 / gap 5, 2.5px, turn colour. */
 .dot::after {
   content: "";
   position: absolute;
@@ -801,6 +790,11 @@ footer .multiplayer {
   .dot:hover::after {
     opacity: 0.9;
   }
+}
+
+/* Same dashed ring, held on the dot the bot is about to tap. */
+.dot.bot-choice::after {
+  opacity: 0.9;
 }
 
 .field.animating .dot {
@@ -867,7 +861,6 @@ footer .multiplayer {
   width: 200px;
   height: 200px;
   z-index: 1;
-  /* Pen field is 200px and its circle center sits at 32,32. Pin that point to the cell center. */
   transform-origin: 32px 32px;
   transform: translate(-32px, -32px) scale(calc(0.32 * var(--pip-scale, 1)));
 }
@@ -890,22 +883,17 @@ footer .multiplayer {
     transform 0.3s cubic-bezier(0, 1.4, 1, 1);
 }
 
-/* Positions are the pen's 64px circles. Stage 3 includes its -30deg wrapper. */
 body.cells-atom .dot.stage--1 .blob:nth-child(1) { top: 0; left: 0; transform: none; }
-
 body.cells-atom .dot.stage--2 .blob:nth-child(1) { top: -32px; left: 0; transform: none; }
 body.cells-atom .dot.stage--2 .blob:nth-child(2) { top: 32px; left: 0; transform: none; }
-
 body.cells-atom .dot.stage--3 .blob:nth-child(1) { top: -34px; left: 1.11px; transform: none; }
 body.cells-atom .dot.stage--3 .blob:nth-child(2) { top: 21.43px; left: 33.11px; transform: none; }
 body.cells-atom .dot.stage--3 .blob:nth-child(3) { top: 21.71px; left: -31.39px; transform: none; }
-
 body.cells-atom .dot.stage--4 .blob:nth-child(1) { top: 0; left: 0; transform: none; }
 body.cells-atom .dot.stage--4 .blob:nth-child(2) { top: -32px; left: -32px; transform: none; }
 body.cells-atom .dot.stage--4 .blob:nth-child(3) { top: 32px; left: -32px; transform: none; }
 body.cells-atom .dot.stage--4 .blob:nth-child(4) { top: -32px; left: 32px; transform: none; }
 body.cells-atom .dot.stage--4 .blob:nth-child(5) { top: 32px; left: 32px; transform: none; }
-
 body.cells-atom .dot.stage--5 .blob:nth-child(1) { top: 0; left: 0; transform: none; }
 body.cells-atom .dot.stage--5 .blob:nth-child(2) { top: -48px; left: 0; transform: none; }
 body.cells-atom .dot.stage--5 .blob:nth-child(3) { top: -16px; left: -56px; transform: none; }
@@ -934,8 +922,6 @@ body.cells-atom .dot[class*="stage--"]:before {
   transition: none;
 }
 
-/* Blob cells: the pen's goo on the whole field, so neighbors melt together.
-   Pips live in .blob-layer (appended after the dots) so .dot sibling indexes stay put. */
 .blob-layer {
   position: absolute;
   inset: 0;
@@ -967,23 +953,16 @@ body.cells-atom .dot[class*="stage--"]:before {
     opacity 0.3s cubic-bezier(0, 1.4, 1, 1);
 }
 
-.blob-pip.pip-bounce i {
-  transition: none;
-}
-
+.blob-pip.pip-bounce i { transition: none; }
 .blob-pip[data-stage="1"] i { width: 47.5%; height: 47.5%; opacity: 1; }
 .blob-pip[data-stage="2"] i { width: 57%; height: 57%; opacity: 1; }
 .blob-pip[data-stage="3"] i { width: 66.5%; height: 66.5%; opacity: 1; }
 .blob-pip[data-stage="4"] i { width: 76%; height: 76%; opacity: 1; }
 .blob-pip[data-stage="5"] i { width: 85.5%; height: 85.5%; opacity: 1; }
-
 .blob-pip.player--1 i { background: var(--color-1); }
 .blob-pip.player--2 i { background: var(--color-2); }
 
-body.cells-blob .dot {
-  z-index: 2;
-}
-
+body.cells-blob .dot { z-index: 2; }
 body.cells-blob .dot:before,
 body.cells-blob .dot[class*="stage--"]:before {
   opacity: 0;
@@ -991,13 +970,8 @@ body.cells-blob .dot[class*="stage--"]:before {
   transition: none;
 }
 
-.blob-layer .ripple {
-  transform: translate(-18%, -18%) scale(0);
-}
-
-.blob-layer .ripple.ripple-animate {
-  animation: blob-ripple 1.4s linear;
-}
+.blob-layer .ripple { transform: translate(-18%, -18%) scale(0); }
+.blob-layer .ripple.ripple-animate { animation: blob-ripple 1.4s linear; }
 
 @keyframes blob-ripple {
   100% {
@@ -1005,7 +979,6 @@ body.cells-blob .dot[class*="stage--"]:before {
     background-color: transparent;
   }
 }
-
 
 .dot .stage-num {
   display: none;
@@ -1021,10 +994,7 @@ body.cells-blob .dot[class*="stage--"]:before {
   text-shadow: 0 0 3px #fff, 0 1px 0 #fff;
 }
 
-body.show-stage-numbers .dot[class*="stage--"] .stage-num {
-  display: block;
-}
-
+body.show-stage-numbers .dot[class*="stage--"] .stage-num { display: block; }
 body.show-stage-numbers .dot.stage--1 .stage-num::before { content: "1"; }
 body.show-stage-numbers .dot.stage--2 .stage-num::before { content: "2"; }
 body.show-stage-numbers .dot.stage--3 .stage-num::before { content: "3"; }
@@ -1033,15 +1003,20 @@ body.show-stage-numbers .dot.stage--5 .stage-num::before { content: "5"; }
 
 /* Add styles for the increment animation */
 .increment-animation {
-  position: absolute; /* Position relative to the .field */
+  position: absolute;
+  /* Position relative to the .field */
   font-size: 1.5rem;
   font-weight: bold;
-  color: white; /* Default color */
+  color: white;
+  /* Default color */
   text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.7);
-  pointer-events: none; /* Don't interfere with clicks */
-  z-index: 10; /* Above dots */
+  pointer-events: none;
+  /* Don't interfere with clicks */
+  z-index: 10;
+  /* Above dots */
   opacity: 1;
-  white-space: nowrap; /* Prevent wrapping if we use +N later */
+  white-space: nowrap;
+  /* Prevent wrapping if we use +N later */
 }
 
 .chain-step {
@@ -1105,22 +1080,25 @@ body.show-stage-numbers .dot.stage--5 .stage-num::before { content: "5"; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-end; /* Revert to original */
+  justify-content: flex-end;
+  /* Revert to original */
   overflow: hidden;
-  pointer-events: none; 
+  pointer-events: none;
   z-index: 100;
 }
 
 .modal-open .modal.active .backdrop {
   /* Don't apply opacity for tutorial modal backdrop */
   /* opacity: 1; */
-  pointer-events: auto; /* Keep for OTHER modals */
+  pointer-events: auto;
+  /* Keep for OTHER modals */
 }
 
 .modal-open .modal.active .wrapper {
   /* Default transform */
   /* transform: translateY(0%); - Handled specifically for tutorial modal */
-  transform: translateY(0%); /* Revert to original */
+  transform: translateY(0%);
+  /* Revert to original */
 }
 
 .modal .backdrop {
@@ -1134,12 +1112,7 @@ body.show-stage-numbers .dot.stage--5 .stage-num::before { content: "5"; }
   transition: 0.3s opacity;
 }
 
-/*@media (prefers-color-scheme: dark) {
-  .modal .backdrop {
-    background: rgba(47, 79, 79, 0.5);
-    color: white;
-  }
-}*/
+
 
 .dark-mode .modal .backdrop {
   background: rgba(47, 79, 79, 0.5);
@@ -1148,15 +1121,9 @@ body.show-stage-numbers .dot.stage--5 .stage-num::before { content: "5"; }
 
 .modal .modal-close {
   position: absolute;
-  top: 0.55rem;
-  right: 0.35rem;
-  z-index: 5;
-  width: 2.75rem;
-  height: 2.75rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
+  right: 1rem;
+  padding: 0.5rem;
+  display: table;
   cursor: pointer;
 }
 
@@ -1164,13 +1131,16 @@ body.show-stage-numbers .dot.stage--5 .stage-num::before { content: "5"; }
 .welcome-tutorial-modal p {
   text-align: center;
 }
+
 .tutorial-step-modal .backdrop {
-  display: none; /* Hide backdrop specifically */
+  display: none;
+  /* Hide backdrop specifically */
 }
 
 /* Prevent blur when tutorial modal is active */
 body.modal-open.no-backdrop header,
-body.modal-open.no-backdrop footer, /* Also prevent footer blur */
+body.modal-open.no-backdrop footer,
+/* Also prevent footer blur */
 body.modal-open.no-backdrop .field-wrapper {
   filter: none;
 }
@@ -1181,67 +1151,83 @@ body.no-backdrop header {
 
 /* Position tutorial wrapper at the bottom */
 .tutorial-step-modal .wrapper {
-    position: absolute;
-    bottom: 5px;
-    left: 0;
-    max-height: 40vh; /* Limit height */
-    width: 95%; /* Adjust width */
-    /* Ensure visibility when active */
-    opacity: 1;
-    transition: opacity 0.3s; /* Optional fade */
+  position: absolute;
+  bottom: 5px;
+  left: 0;
+  max-height: 40vh;
+  /* Limit height */
+  width: 95%;
+  /* Adjust width */
+  /* Ensure visibility when active */
+  opacity: 1;
+  transition: opacity 0.3s;
+  /* Optional fade */
 }
 
 /* Hide when not active */
 .tutorial-step-modal:not(.active) .wrapper {
-    opacity: 0;
-    pointer-events: none; /* Prevent interaction when hidden */
+  opacity: 0;
+  pointer-events: none;
+  /* Prevent interaction when hidden */
 }
+
 .tutorial-step-modal p {
   text-align: center;
 }
+
 #tutorial-step-title {
   margin-top: 0;
 }
-#tutorial-step-instruction, #tutorial-step-objective {
+
+#tutorial-step-instruction,
+#tutorial-step-objective {
   font-size: 16px;
 }
+
 #tutorial-step-objective {
   margin-bottom: 2rem;
 }
+
 /* << END NEW Tutorial Modal CSS >> */
 
 /* Style for Quit Tutorial Button */
 .btn-quit-tutorial {
-    position: absolute;
-    bottom: 10px;
-    right: 15px;
-    padding: 4px 8px;
-    font-size: 0.8rem;
-    background-color: #f8f9fa;
-    color: #555;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    cursor: pointer;
-    pointer-events: auto; /* Ensure button is clickable */
-    z-index: 101; /* Above modal wrapper content */
+  position: absolute;
+  bottom: 10px;
+  right: 15px;
+  padding: 4px 8px;
+  font-size: 0.8rem;
+  background-color: #f8f9fa;
+  color: #555;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  cursor: pointer;
+  pointer-events: auto;
+  /* Ensure button is clickable */
+  z-index: 101;
+  /* Above modal wrapper content */
 }
+
 .btn-quit-tutorial:hover {
-    background-color: #e9ecef;
+  background-color: #e9ecef;
 }
+
 /* End Style for Quit Tutorial Button */
 
 #btn-start-level-1 {
   display: none;
 }
+
 /* Show only on step 5 */
 .tutorial-step-modal.step-5 #btn-start-level-1 {
-    display: block !important;
+  display: block !important;
 }
 
 /* Hide quit button on step 5 */
 .tutorial-step-modal.step-5 #btn-quit-tutorial {
-    display: none;
+  display: none;
 }
+
 /* << END Style for Start Level 1 Button >> */
 
 .modal .wrapper {
@@ -1260,12 +1246,7 @@ body.no-backdrop header {
   pointer-events: all;
 }
 
-/*@media (prefers-color-scheme: dark) {
-  .modal .wrapper {
-    background: darkslategrey;
-    color: white;
-  }
-}*/
+
 
 .dark-mode .modal .wrapper {
   background: darkslategrey;
@@ -1317,12 +1298,7 @@ body.no-backdrop header {
   text-align: center;
 }
 
-/*@media (prefers-color-scheme: dark) {
-  .modal .wrapper .list li .level-number {
-    background: darkslategrey;
-    color: white;
-  }
-}*/
+
 
 .dark-mode .modal .wrapper .list li .level-number {
   background: darkslategrey;
@@ -1334,7 +1310,9 @@ body.no-backdrop header {
 }
 
 .modal.time-modal .best-time h1,
-.modal.time-modal .best-time p {
+.modal.time-modal .best-time p,
+.modal.time-modal .world-best h1,
+.modal.time-modal .world-best p {
   margin: 0;
 }
 
@@ -1343,79 +1321,84 @@ div[data-modal] {
 }
 
 .connecting-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: rgba(255, 255, 255, 0.9);
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    z-index: 9999;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.9);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 9999;
 }
 
 .dark-mode .connecting-overlay {
-    background: rgba(47, 79, 79, 0.9);
+  background: rgba(47, 79, 79, 0.9);
 }
 
 .connecting-card {
-    background: white;
-    padding: 2rem;
-    border-radius: 1rem;
-    text-align: center;
-    box-shadow: 0 0 20px rgba(0,0,0,0.1);
+  background: white;
+  padding: 2rem;
+  border-radius: 1rem;
+  text-align: center;
+  box-shadow: 0 0 20px rgba(0, 0, 0, 0.1);
 }
 
 .dark-mode .connecting-card {
-    background: darkslategrey;
-    color: white;
+  background: darkslategrey;
+  color: white;
 }
 
 .connecting-spinner {
-    width: 40px;
-    height: 40px;
-    margin: 20px auto;
-    border: 4px solid #f3f3f3;
-    border-top: 4px solid var(--color-2);
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
+  width: 40px;
+  height: 40px;
+  margin: 20px auto;
+  border: 4px solid #f3f3f3;
+  border-top: 4px solid var(--color-2);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
 }
 
 @keyframes spin {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
+  0% {
+    transform: rotate(0deg);
+  }
+
+  100% {
+    transform: rotate(360deg);
+  }
 }
 
 .cancel-connection-btn {
-    margin-top: 1rem;
-    padding: 0.5rem 1rem;
-    border: none;
-    border-radius: 0.5rem;
-    background: var(--color-2);
-    color: white;
-    cursor: pointer;
-    transition: opacity 0.2s;
+  margin-top: 1rem;
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 0.5rem;
+  background: var(--color-2);
+  color: white;
+  cursor: pointer;
+  transition: opacity 0.2s;
 }
 
 .cancel-connection-btn:hover {
-    opacity: 0.8;
+  opacity: 0.8;
 }
 
 .retry-connection-btn {
-    margin-top: 1rem;
-    padding: 0.5rem 1rem;
-    border: none;
-    border-radius: 0.5rem;
-    background: var(--color-1);
-    color: white;
-    cursor: pointer;
-    transition: opacity 0.2s;
-    display: none;
+  margin-top: 1rem;
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 0.5rem;
+  background: var(--color-1);
+  color: white;
+  cursor: pointer;
+  transition: opacity 0.2s;
+  display: none;
 }
 
 .retry-connection-btn:hover {
-    opacity: 0.8;
+  opacity: 0.8;
 }
 
 .bot-difficulty {
@@ -1439,7 +1422,7 @@ div[data-modal] {
 }
 
 .bot-difficulty .card {
-  min-width: 120px;
+  min-width: 80px;
   text-align: center;
   opacity: 0.7;
   transition: all 0.3s ease;
@@ -1465,51 +1448,61 @@ div[data-modal] {
 .player-score {
   font-size: 1.4rem;
   font-weight: bold;
-  min-width: 30px; /* Ensure space for score */
+  min-width: 30px;
+  /* Ensure space for score */
   text-align: center;
-  margin: 0 5px; /* Spacing around the score */
+  margin: 0 5px;
+  /* Spacing around the score */
 }
 
-#player-1-score { color: var(--color-1); }
-#player-2-score { color: var(--color-2); }
+#player-1-score {
+  color: var(--color-1);
+}
+
+#player-2-score {
+  color: var(--color-2);
+}
 
 /* Style for the turn indicator */
 .turn-indicator {
-    padding: 5px 10px;
-    margin-top: 5px; /* Add some space below the player icons */
-    border-radius: 5px;
-    font-weight: bold;
-    text-align: center; /* Center the text */
+  padding: 5px 10px;
+  margin-top: 5px;
+  /* Add some space below the player icons */
+  border-radius: 5px;
+  font-weight: bold;
+  text-align: center;
+  /* Center the text */
 }
 
 .turn-indicator.your-turn {
-    background-color: var(--color-current); /* Use the current player's color */
-    color: white;
+  background-color: var(--color-current);
+  /* Use the current player's color */
+  color: white;
 }
 
 .turn-indicator.opponent-turn {
-    background-color: #f0f0f0; /* Light grey for opponent's turn */
-    color: #555;
+  background-color: #f0f0f0;
+  /* Light grey for opponent's turn */
+  color: #555;
 }
 
 .dark-mode .turn-indicator.opponent-turn {
-    background-color: #555;
-    color: #ccc;
+  background-color: #555;
+  color: #ccc;
 }
 
 /* Styles for Main Menu Modal Buttons */
 .main-menu-modal .btn-main-menu {
   text-align: center;
 }
+
 .main-menu-modal .btn-main-menu p {
-  margin: 0.5rem 0; /* Add some vertical spacing */
+  margin: 0.5rem 0;
+  /* Add some vertical spacing */
 }
-.main-menu-modal .menu-view {
-  display: none;
-}
-.main-menu-modal .menu-view.active {
-  display: block;
-}
+
+.main-menu-modal .menu-view { display: none; }
+.main-menu-modal .menu-view.active { display: block; }
 .main-menu-modal .menu-head {
   position: relative;
   display: flex;
@@ -1518,10 +1511,7 @@ div[data-modal] {
   min-height: 2.5rem;
   margin-bottom: 0.75rem;
 }
-.main-menu-modal .menu-head h2 {
-  margin: 0;
-  line-height: 1.2;
-}
+.main-menu-modal .menu-head h2 { margin: 0; line-height: 1.2; }
 .main-menu-modal .menu-back {
   position: absolute;
   left: 0;
@@ -1540,32 +1530,18 @@ div[data-modal] {
   line-height: 1;
   cursor: pointer;
 }
-.main-menu-modal.submenu .menu-back {
-  display: flex;
-}
-.main-menu-modal .modal-close {
-  top: calc(20px + 1.25rem - 1.375rem);
-}
-.main-menu-modal .mode-choices {
-  margin-bottom: 0.35rem;
-}
+.main-menu-modal.submenu .menu-back { display: flex; }
+.main-menu-modal .modal-close { z-index: 2; }
+.main-menu-modal.submenu .modal-close { display: none; }
+.main-menu-modal .mode-choices { margin-bottom: 0.35rem; }
 .main-menu-modal .mode-choices .card {
   min-width: 0;
+  margin: 6px 4px;
 }
-.main-menu-modal .mode-choices .card h1 {
-  font-size: 1.35rem;
-}
-.main-menu-modal .mode-choices .card p {
-  font-size: 0.75rem;
-}
-.main-menu-modal .mode-choices .col {
-  width: auto;
-  flex: 1;
-  padding: 0.45rem 0.1rem;
-}
-.main-menu-modal .menu-view-mode-regular .list.list--mode-regular {
-  display: flex;
-}
+.main-menu-modal .mode-choices .card h1 { font-size: 1.7rem; margin: 0; line-height: 1; }
+.main-menu-modal .mode-choices .card p { font-size: 0.9rem; margin: 0.12rem 0 0; line-height: 1.1; }
+.main-menu-modal .mode-choices .col { width: auto; flex: 1 1 0; padding: 1.25rem 0.3rem; }
+.main-menu-modal .menu-view-mode-regular .list.list--mode-regular { display: flex; }
 .main-menu-modal .menu-view-mode-random .bot-difficulty,
 .main-menu-modal .menu-view-mode-multiplayer .multiplayer-start-options {
   display: block;
@@ -1580,29 +1556,26 @@ div[data-modal] {
   gap: 16px;
   margin: 0.4rem 0 1.15rem;
 }
-
 .color-swatch,
 .cell-preview,
-.setting-switch {
+.setting-switch,
+.chain-choice {
   border: 0;
   padding: 0;
   cursor: pointer;
   font-family: inherit;
 }
-
 .color-swatch {
   width: 52px;
   height: 52px;
   border-radius: 50%;
   background: linear-gradient(90deg, var(--swatch-1) 50%, var(--swatch-2) 50%);
-  box-shadow: 0 0 0 0 transparent;
 }
-
 .color-swatch.selected,
-.cell-preview.selected {
+.cell-preview.selected,
+.chain-choice.selected {
   box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--color-2);
 }
-
 .cell-preview {
   position: relative;
   width: 72px;
@@ -1610,7 +1583,6 @@ div[data-modal] {
   border-radius: 50%;
   background: rgba(36, 48, 56, 0.04);
 }
-
 .preview-dot,
 .preview-blob {
   position: absolute;
@@ -1620,26 +1592,13 @@ div[data-modal] {
   background: var(--color-2);
   transform: translate(-50%, -50%);
 }
-
 .preview-dot {
   width: 48%;
   height: 48%;
   box-shadow: 0 0 0 0.22rem var(--color-2-rgba-3), 0 0 0 0.44rem var(--color-2-rgba-4);
 }
-
-.preview-blob {
-  width: 66.5%;
-  height: 66.5%;
-  filter: url(#blob-goo);
-}
-
-.preview-clip {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  overflow: hidden;
-}
-
+.preview-blob { width: 66.5%; height: 66.5%; filter: url(#blob-goo); }
+.preview-clip { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; }
 .preview-atom {
   position: absolute;
   left: 50%;
@@ -1650,7 +1609,6 @@ div[data-modal] {
   transform: translate(-32px, -32px) scale(0.32);
   filter: url(#cell-goo);
 }
-
 .preview-atom i {
   position: absolute;
   width: 64px;
@@ -1658,11 +1616,9 @@ div[data-modal] {
   border-radius: 50%;
   background: var(--color-2);
 }
-
 .preview-atom i:nth-child(1) { top: -34px; left: 1.11px; }
 .preview-atom i:nth-child(2) { top: 21.43px; left: 33.11px; }
 .preview-atom i:nth-child(3) { top: 21.71px; left: -31.39px; }
-
 .preview-num {
   display: none;
   position: absolute;
@@ -1678,11 +1634,7 @@ div[data-modal] {
   text-shadow: 0 0 3px #fff, 0 1px 0 #fff;
   pointer-events: none;
 }
-
-body.show-stage-numbers .cell-preview .preview-num {
-  display: block;
-}
-
+body.show-stage-numbers .cell-preview .preview-num { display: block; }
 .setting-line {
   display: flex;
   align-items: center;
@@ -1690,7 +1642,16 @@ body.show-stage-numbers .cell-preview .preview-num {
   margin: 0 0.15rem 0.85rem;
   font-size: 1.05rem;
 }
-
+.chain-choices { display: flex; gap: 8px; }
+.chain-choice {
+  min-width: 5.5rem;
+  padding: 0.45rem 0.8rem;
+  border-radius: 999px;
+  background: #eceff1;
+  color: inherit;
+  font-size: 0.95rem;
+}
+.chain-choice.selected { background: #fff; }
 .setting-switch {
   position: relative;
   width: 48px;
@@ -1698,7 +1659,6 @@ body.show-stage-numbers .cell-preview .preview-num {
   border-radius: 999px;
   background: #d5d8da;
 }
-
 .setting-switch i {
   position: absolute;
   top: 3px;
@@ -1710,22 +1670,11 @@ body.show-stage-numbers .cell-preview .preview-num {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
   transition: transform 0.2s ease;
 }
-
-.setting-switch.on {
-  background: var(--color-2);
-}
-
-.setting-switch.on i {
-  transform: translateX(20px);
-}
-
-.dark-mode .cell-preview {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.dark-mode .setting-switch {
-  background: #4a5c5c;
-}
+.setting-switch.on { background: var(--color-2); }
+.setting-switch.on i { transform: translateX(20px); }
+.dark-mode .cell-preview { background: rgba(255, 255, 255, 0.06); }
+.dark-mode .setting-switch,
+.dark-mode .chain-choice { background: #4a5c5c; }
 
 /* End Styles for Main Menu Modal Buttons */
 
@@ -1746,8 +1695,10 @@ body.show-stage-numbers .cell-preview .preview-num {
   justify-content: center;
 }
 
-.multiplayer-start-options .card.start-type-option { /* Be specific */
-  min-width: 120px; /* Match bot difficulty */
+.multiplayer-start-options .card.start-type-option {
+  /* Be specific */
+  min-width: 120px;
+  /* Match bot difficulty */
   text-align: center;
   opacity: 0.7;
   transition: all 0.3s ease;
@@ -1758,18 +1709,22 @@ body.show-stage-numbers .cell-preview .preview-num {
   .multiplayer-start-options .card.start-type-option:hover {
     opacity: 1;
     transform: scale(1.05);
-    box-shadow: 0 0 20px rgba(var(--color-current-rgb, var(--color-2-rgb)), 0.2); /* Use current color if available */
+    box-shadow: 0 0 20px rgba(var(--color-current-rgb, var(--color-2-rgb)), 0.2);
+    /* Use current color if available */
   }
 }
 
 .multiplayer-start-options .card.start-type-option h1 {
-  font-size: 1.5rem; /* Match bot difficulty */
+  font-size: 1.5rem;
+  /* Match bot difficulty */
 }
 
 .multiplayer-start-options .card.start-type-option p {
   margin: 0;
-  font-size: 1rem; /* Match bot difficulty */
+  font-size: 1rem;
+  /* Match bot difficulty */
 }
+
 /* End Styles for Multiplayer Start Options */
 
 footer .rts {
@@ -1785,6 +1740,220 @@ footer .rts {
 .mode-realTimeResource footer .level {
   display: none;
 }
+
+
+@media (prefers-color-scheme: dark) {
+  body {
+  background: darkslategrey;
+  color: white;
+}
+  .card  {
+  background: darkslategrey;
+  color: white;
+}
+  .overlay  {
+  background: rgba(47, 79, 79, 0.8);
+}
+  .header-icon-btn  {
+  color: white;
+}
+  .modal .backdrop  {
+  background: rgba(47, 79, 79, 0.5);
+  color: white;
+}
+  .modal .wrapper  {
+  background: darkslategrey;
+  color: white;
+}
+  .modal .wrapper .list li .level-number  {
+  background: darkslategrey;
+  color: white;
+}
+  .connecting-overlay  {
+  background: rgba(47, 79, 79, 0.9);
+}
+  .connecting-card  {
+  background: darkslategrey;
+  color: white;
+}
+  .turn-indicator.opponent-turn  {
+  background-color: #555;
+  color: #ccc;
+}
+}
+
+/* Discord Activity: "Friends only" matchmaking toggle (only visible inside Discord) */
+.dc-friends-only { display: none; }
+html.in-discord .dc-friends-only {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  margin-top: 1.25rem;
+  font-size: .9rem;
+  opacity: .8;
+  cursor: pointer;
+  user-select: none;
+}
+html.in-discord .dc-friends-only input { width: 1rem; height: 1rem; cursor: pointer; }
+
+/* In-game notice (replaces alert/confirm, which Discord Activities block) */
+.game-notice {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.game-notice-card {
+  width: 100%;
+  max-width: 340px;
+  padding: 22px 20px 18px;
+  border-radius: 0.75rem;
+  background: white;
+  color: #333;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+  text-align: center;
+}
+.dark-mode .game-notice-card { background: darkslategrey; color: white; }
+.game-notice-text { margin: 0 0 16px; font-size: 1rem; line-height: 1.4; }
+.game-notice-actions { display: flex; gap: 10px; justify-content: center; }
+.game-notice-btn {
+  min-width: 110px;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 0.5rem;
+  background: #e11168;
+  color: white;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.game-notice-btn.secondary { background: #e9ecef; color: #333; }
+.dark-mode .game-notice-btn.secondary { background: #4a6262; color: white; }
+.opponent-away {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9000;
+  max-width: calc(100% - 32px);
+  padding: 8px 14px;
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.75);
+  color: white;
+  font-size: 0.85rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Live activity + World Rankings */
+.hub-live { margin: 10px 0 12px; text-align: center; font-size: 0.85rem; opacity: 0.75; }
+.multiplayer-start-options .hub-live { margin: 0 0 10px; }
+.hub-invite { margin: 0 0 12px; padding: 8px 12px; border-radius: 0.5rem; background: rgba(225, 17, 104, 0.12);
+  color: #e11168; font-size: 0.9rem; text-align: center; }
+.hub-invite[hidden], .waiting-badge[hidden] { display: none; }
+.hub-join-btn { margin-left: 8px; padding: 5px 16px; border: 0; border-radius: 0.5rem; background: #e11168; color: #fff;
+  font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+.waiting-badge { display: block; margin-top: 4px; font-size: 0.75rem; font-weight: 600; color: #e11168; }
+.world-rank { margin: 6px 0 2px; font-size: 0.95rem; opacity: 0.85; }
+.rankings-modal .rank-tabs { display: flex; gap: 8px; justify-content: center; margin-bottom: 10px; }
+.rankings-modal .rank-tab { border: 0; border-radius: 999px; padding: 6px 12px; background: #e9ecef; color: #333; font-size: 0.85rem; cursor: pointer; }
+.rankings-modal .rank-tab.active { background: #e11168; color: #fff; }
+.rankings-modal .rank-level-nav { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 6px; }
+.rankings-modal .rank-level-nav button { border: 0; background: none; font-size: 1rem; cursor: pointer; color: inherit; padding: 4px 8px; }
+.rankings-modal .rank-list { list-style: none; margin: 0; padding: 0; min-height: 40px; }
+.rankings-modal .rank-list li { display: flex; gap: 10px; padding: 5px 4px; border-bottom: 1px solid rgba(0, 0, 0, 0.06); font-size: 0.95rem; }
+.rankings-modal .rank-list li.me { font-weight: 700; color: #e11168; }
+.rankings-modal .rank-list li.gap { margin-top: 6px; border-top: 1px dashed rgba(0, 0, 0, 0.2); }
+.rankings-modal .rank-pos { width: 3em; opacity: 0.7; }
+.rankings-modal .rank-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rankings-modal .rank-val { font-variant-numeric: tabular-nums; }
+.rankings-modal .rank-status { margin: 8px 0; text-align: center; opacity: 0.75; }
+.rankings-modal .rank-nick label { display: block; font-size: 0.8rem; opacity: 0.7; margin-bottom: 4px; }
+.rankings-modal .rank-nick-row { display: flex; gap: 8px; }
+.rankings-modal .rank-nick-row input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #ccc; border-radius: 0.5rem; font-size: 0.95rem; }
+.rankings-modal .rank-nick-row button { border: 0; border-radius: 0.5rem; padding: 7px 14px; background: #e11168; color: #fff; cursor: pointer; }
+.dark-mode .rankings-modal .rank-tab:not(.active) { background: #4a6262; color: #fff; }
+.dark-mode .rankings-modal .rank-list li { border-bottom-color: rgba(255, 255, 255, 0.1); }
+/* Levels with world times: level · world best (holder) · your time + rank · play */
+.rankings-modal .rank-level-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.rankings-modal .rank-level-head[hidden], .rankings-modal .rank-levels-head[hidden] { display: none; }
+.rankings-modal .rank-level-label { font-weight: 700; }
+.rankings-modal .rank-back, .rankings-modal .rank-play { border: 0; border-radius: 999px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer; background: #e9ecef; color: #333; min-width: 5.5em; }
+.rankings-modal button.rank-play { background: #e11168; color: #fff; }
+.rankings-modal span.rank-play { background: none; opacity: 0.6; text-align: right; }
+.rankings-modal .rank-levels-head, .rankings-modal .rank-lv { display: grid; grid-template-columns: 2.4em 1fr 6.2em 2.4em; align-items: center; gap: 8px; }
+.rankings-modal .rank-levels-head { font-size: 0.75rem; opacity: 0.6; padding: 0 6px 4px; }
+.rankings-modal .rank-levels { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow-y: auto; }
+.rankings-modal .rank-lv { padding: 7px 6px; border-bottom: 1px solid rgba(0, 0, 0, 0.06); cursor: pointer; border-radius: 0.5rem; }
+.rankings-modal .rank-lv:hover, .rankings-modal .rank-lv.selected { background: rgba(225, 17, 104, 0.08); }
+.rankings-modal .rank-lv-num { font-weight: 700; font-variant-numeric: tabular-nums; }
+.rankings-modal .rank-lv-best { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rankings-modal .rank-lv-best b { color: #12bdb3; font-variant-numeric: tabular-nums; margin-right: 6px; }
+.rankings-modal .rank-lv-best small { opacity: 0.7; }
+.rankings-modal .rank-lv-you { font-variant-numeric: tabular-nums; opacity: 0.6; text-align: right; }
+.rankings-modal .rank-lv-you.me { color: #e11168; opacity: 1; font-weight: 700; }
+.rankings-modal .rank-lv-play { justify-self: end; width: 2.1em; height: 2.1em; border: 0; border-radius: 50%; background: #e11168; color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.8rem; }
+.rankings-modal span.rank-lv-play { background: none; color: inherit; opacity: 0.35; cursor: default; }
+.dark-mode .rankings-modal .rank-back { background: #4a6262; color: #fff; }
+.dark-mode .rankings-modal .rank-lv { border-bottom-color: rgba(255, 255, 255, 0.1); }
+.time-modal .world-best[hidden] { display: none; }
+/* Holder name under World best; Best time gets an equal empty line so both times line up,
+   and the pair stays centred on the Restart card */
+.time-modal .world-best .wb-holder,
+.time-modal .row:has(.world-best:not([hidden])) .best-time::after { display: block; font-size: 0.75rem; line-height: 1.2; height: 1.2em; margin-top: 0.1rem; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time-modal .world-best .wb-holder { opacity: 0.6; }
+.time-modal .row:has(.world-best:not([hidden])) .best-time::after { content: ''; }
+
+/* Play while you wait (hosting in the background) */
+.play-while-waiting { margin: 14px 0 8px; }
+.play-while-waiting-btn { padding: 10px 20px; border: 0; border-radius: 0.5rem; background: #e11168; color: #fff;
+  font-size: 1rem; font-weight: 600; cursor: pointer; }
+.play-while-waiting p { margin: 8px 0 0; font-size: 0.8rem; opacity: 0.75; }
+.bg-wait {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 8px 8px 8px 14px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #fff;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.bg-wait-text { overflow: hidden; text-overflow: ellipsis; }
+.bg-wait-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #12DACE; animation: bg-wait-pulse 1.4s ease-in-out infinite; }
+@keyframes bg-wait-pulse { 50% { opacity: 0.3; } }
+.bg-wait-cancel { flex: none; padding: 4px 12px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, 0.18); color: #fff; font-size: 0.8rem; cursor: pointer; }
+
+/* Rematch messages */
+.rematch-invite { margin: 0 0 6px; font-size: 0.95rem; font-weight: 600; color: #e11168; cursor: default; }
+.end .card p.retry.rematch-wanted { animation: rematch-pulse 1.2s ease-in-out infinite; }
+@keyframes rematch-pulse { 50% { transform: scale(1.08); } }
+.rematch-status {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9000;
+  max-width: calc(100% - 32px);
+  padding: 8px 14px;
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-size: 0.85rem;
+  text-align: center;
+  pointer-events: none;
+}
+
 /* --- Real-Time mode: energy bars, fuse, cost hints ------------------------- */
 .rtr-energy {
   display: inline-flex;

@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="./lib/normalize.css">
   <link rel='stylesheet' href='./fonts/roboto.css' type='text/css'>
   <link rel='stylesheet' href='./lib/all.min.css'>
-  <link rel="stylesheet" href="./style.css?v=20261211g">
+  <link rel="stylesheet" href="./style.css?v=20261220m">
 
 </head>
 
@@ -235,6 +235,10 @@
             <h1><i class="fas fa-random"></i></h1>
             <p>Random</p>
           </div>
+          <div class="col card btn" data-mode="realTimeResource">
+            <h1><i class="fas fa-bolt"></i></h1>
+            <p>Blitz</p>
+          </div>
           <div class="col card btn" data-mode="multiplayer">
             <h1><i class="fas fa-users"></i></h1>
             <p>Multiplayer</p>
@@ -319,6 +323,63 @@
           </div>
         </div>
       </div>
+      <div class="menu-view menu-view-mode-blitz">
+        <div class="blitz-options">
+          <div class="blitz-group">
+            <h3>Opening</h3>
+            <div class="blitz-row">
+              <button type="button" class="blitz-opt" data-key="opening" data-value="classic" data-note="One full cell each, always in the same place.">Classic</button>
+              <button type="button" class="blitz-opt" data-key="opening" data-value="random" data-note="Start cells land in new places each game, mirrored so it stays fair.">Random</button>
+              <button type="button" class="blitz-opt" data-key="opening" data-value="placement" data-note="Before play, you and the bot take turns placing 2 extra cells each.">Placement</button>
+            </div>
+            <p class="blitz-note"></p>
+          </div>
+          <div class="blitz-group">
+            <h3>Board</h3>
+            <div class="blitz-row">
+              <button type="button" class="blitz-opt" data-key="board" data-value="open" data-note="Every cell is in play.">Open</button>
+              <button type="button" class="blitz-opt" data-key="board" data-value="blocked" data-note="A few cells are blocked: no one can use them and chains pass around them.">Blocked</button>
+              <button type="button" class="blitz-opt" data-key="board" data-value="prefilled" data-note="A few grey cells already hold dots. You can't tap them: a burst next to one takes it.">Pre-filled</button>
+            </div>
+            <p class="blitz-note"></p>
+          </div>
+          <div class="blitz-group blitz-group--fill">
+            <h3>Pre-filled cells</h3>
+            <div class="blitz-row">
+              <button type="button" class="blitz-opt" data-key="fill" data-value="10" data-note="About 1 in 10 cells starts with dots.">10%</button>
+              <button type="button" class="blitz-opt" data-key="fill" data-value="15" data-note="About 1 in 7 cells starts with dots.">15%</button>
+              <button type="button" class="blitz-opt" data-key="fill" data-value="25" data-note="About 1 in 4 cells starts with dots.">25%</button>
+              <button type="button" class="blitz-opt" data-key="fill" data-value="40" data-note="About 2 in 5 cells start with dots.">40%</button>
+              <button type="button" class="blitz-opt" data-key="fill" data-value="60" data-note="Most free cells start with dots (as many as fit away from the start cells).">60%</button>
+            </div>
+            <p class="blitz-note"></p>
+          </div>
+          <div class="blitz-group">
+            <h3>Pie rule</h3>
+            <div class="blitz-row">
+              <button type="button" class="blitz-opt" data-key="pie" data-value="false" data-note="Normal start: no side swap.">Off</button>
+              <button type="button" class="blitz-opt" data-key="pie" data-value="true" data-note="Your first move lands alone, then the bot may take your side. Make it good, but not too good.">On</button>
+            </div>
+            <p class="blitz-note"></p>
+          </div>
+          <div class="blitz-group">
+            <h3>Head start</h3>
+            <div class="blitz-row">
+              <button type="button" class="blitz-opt" data-key="handicap" data-value="-1" data-note="The bot starts with 1 extra cell.">Bot +1</button>
+              <button type="button" class="blitz-opt" data-key="handicap" data-value="0" data-note="Even start.">Even</button>
+              <button type="button" class="blitz-opt" data-key="handicap" data-value="1" data-note="You start with 1 extra cell.">You +1</button>
+              <button type="button" class="blitz-opt" data-key="handicap" data-value="2" data-note="You start with 2 extra cells.">You +2</button>
+            </div>
+            <p class="blitz-note"></p>
+          </div>
+          <div class="row">
+            <div class="col card btn btn-play-blitz">
+              <h1><i class="fas fa-bolt"></i></h1>
+              <p>Play Blitz</p>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="menu-view menu-view-mode-multiplayer">
         <div class="multiplayer-start-options">
           <p class="hub-live" hidden></p>
@@ -340,7 +401,7 @@
         <div class="col">
           <p class="text-center">For info and feedback, please visit<br><a href="https://discord.gg/vvuzWnTWKE"
               target="_blank">Dotmination Discord</a></p>
-          <p class="smaller" id="last-updated" data-build="20261211g">Last updated: 2026-03-22</p>
+          <p class="smaller" id="last-updated" data-build="20261220m">Last updated: 2026-12-20</p>
         </div>
       </div>
     </div>
@@ -421,7 +482,7 @@
   <script src="./lib/vivido-hub.js?v=3"></script>
   <script type="module" src="./modules/discord.js?v=2026111910"></script>
   <script type="module" src="./modules/utils.js?v=2026112001"></script>
-  <script type="module" src="./script.js?v=20261211g"></script>
+  <script type="module" src="./script.js?v=20261220m"></script>
   <script src="./lib/peerjs.min.js"></script>
 
 </body>

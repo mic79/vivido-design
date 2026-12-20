@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dotmination-cache-v27';
+const CACHE_NAME = 'dotmination-cache-v55';
 const urlsToCache = [
     './',
     './index.html',
@@ -20,8 +20,9 @@ const urlsToCache = [
     './modules/tutorial.js?v=2024051604',
     './modules/botLogic.js?v=2024051604',
     './modules/realTimeResourceMode.js?v=2024051604',
-    './style.css?v=20261211g',
-    './script.js?v=20261211g',
+    './modules/realTimeResourceMode.js?v=20261220m',
+    './style.css?v=20261220m',
+    './script.js?v=20261220m',
     './modules/botLogic.js?v=20261211g',
     './sounds/blob-splat.mp3',
     './lib/peerjs.min.js',
