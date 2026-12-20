@@ -16,7 +16,7 @@
   <link rel="stylesheet" href="./lib/normalize.css">
   <link rel='stylesheet' href='./fonts/roboto.css' type='text/css'>
   <link rel='stylesheet' href='./lib/all.min.css'>
-  <link rel="stylesheet" href="./style.css?v=20261220d">
+  <link rel="stylesheet" href="./style.css?v=20261220e">
 
 </head>
 <body>
@@ -300,7 +300,18 @@
           <div class="blitz-row">
             <button type="button" class="blitz-opt" data-key="board" data-value="open" data-note="Every cell is in play.">Open</button>
             <button type="button" class="blitz-opt" data-key="board" data-value="blocked" data-note="A few cells are blocked: no one can use them and chains pass around them.">Blocked</button>
-            <button type="button" class="blitz-opt" data-key="board" data-value="prefilled" data-note="A few unclaimed cells already hold dots. The first to touch one claims them.">Pre-filled</button>
+            <button type="button" class="blitz-opt" data-key="board" data-value="prefilled" data-note="A few grey cells already hold dots. You can't tap them: a burst next to one takes it.">Pre-filled</button>
+          </div>
+          <p class="blitz-note"></p>
+        </div>
+        <div class="blitz-group blitz-group--fill">
+          <h3>Pre-filled cells</h3>
+          <div class="blitz-row">
+            <button type="button" class="blitz-opt" data-key="fill" data-value="10" data-note="About 1 in 10 cells starts with dots.">10%</button>
+            <button type="button" class="blitz-opt" data-key="fill" data-value="15" data-note="About 1 in 7 cells starts with dots.">15%</button>
+            <button type="button" class="blitz-opt" data-key="fill" data-value="25" data-note="About 1 in 4 cells starts with dots.">25%</button>
+            <button type="button" class="blitz-opt" data-key="fill" data-value="40" data-note="About 2 in 5 cells start with dots.">40%</button>
+            <button type="button" class="blitz-opt" data-key="fill" data-value="60" data-note="Most free cells start with dots (as many as fit away from the start cells).">60%</button>
           </div>
           <p class="blitz-note"></p>
         </div>
@@ -348,7 +359,7 @@
     <div class="row justify-content-center">
       <div class="col">
         <p class="text-center">For info and feedback, please visit<br><a href="https://discord.gg/vvuzWnTWKE" target="_blank" onclick="window.open('https://discord.gg/vvuzWnTWKE', '_system'); return false;">Dotmination Discord</a></p>
-        <p class="smaller">Last updated: 2026-12-20 (v52)</p>
+        <p class="smaller">Last updated: 2026-12-20 (v53)</p>
       </div>
     </div>
   </div>
@@ -395,7 +406,7 @@
 <script src='./lib/moment.js'></script>
 <script src='./lib/howler.min.js'></script>
 <script type="module" src="./modules/utils.js?v=2024051604"></script>
-<script type="module" src="./script.js?v=20261220d"></script>
+<script type="module" src="./script.js?v=20261220e"></script>
 <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
 
 </body>

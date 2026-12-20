@@ -85,20 +85,21 @@ const CONFIG = {
 // --- Blitz options (beat style) -------------------------------------------------
 // Picked in the menu (Blitz) and remembered; the URL can override them:
 //   &rtOpening=classic|random|placement  &rtBoard=open|blocked|prefilled
-//   &rtPie=1  &rtHandicap=-1|0|1|2
+//   &rtPie=1  &rtHandicap=-1|0|1|2  &rtFill=10|15|25|40|60 (percent pre-filled)
 const OPTION_VALUES = {
     opening: ['classic', 'random', 'placement'],
     board: ['open', 'blocked', 'prefilled'],
     pie: [false, true],
-    handicap: [-1, 0, 1, 2]
+    handicap: [-1, 0, 1, 2],
+    fill: [10, 15, 25, 40, 60]
 };
-const OPTION_DEFAULTS = { opening: 'classic', board: 'open', pie: false, handicap: 0 };
+const OPTION_DEFAULTS = { opening: 'classic', board: 'open', pie: false, handicap: 0, fill: 15 };
 const OPTIONS_KEY = 'dotmination.blitzOptions';
 const options = Object.assign({}, OPTION_DEFAULTS);
 
 function cleanOption(key, value) {
     if (key === 'pie') value = value === true || value === 'true' || value === '1' || value === 1;
-    if (key === 'handicap') value = Number(value);
+    if (key === 'handicap' || key === 'fill') value = Number(value);
     return OPTION_VALUES[key].includes(value) ? value : undefined;
 }
 
@@ -112,7 +113,7 @@ function cleanOption(key, value) {
     } catch (e) { /* keep the defaults */ }
     try {
         const p = new URLSearchParams(window.location.search);
-        const url = { opening: p.get('rtOpening'), board: p.get('rtBoard'), pie: p.get('rtPie'), handicap: p.get('rtHandicap') };
+        const url = { opening: p.get('rtOpening'), board: p.get('rtBoard'), pie: p.get('rtPie'), handicap: p.get('rtHandicap'), fill: p.get('rtFill') };
         Object.keys(url).forEach((k) => {
             if (url[k] === null) return;
             const v = cleanOption(k, url[k]);
@@ -847,7 +848,9 @@ function setUpBoard() {
         });
         if (typeof mainRebuildNeighbors === 'function') mainRebuildNeighbors();
     } else if (options.board === 'prefilled') {
-        free.slice(0, 3).forEach((i) => {
+        // options.fill percent of the board, in mirrored pairs (as many as fit).
+        const pairs = Math.max(1, Math.round(n * options.fill / 100 / 2));
+        free.slice(0, pairs).forEach((i) => {
             const st = 1 + Math.floor(Math.random() * 3);
             take(i);
             setStage(mainDots.eq(i), st, -1);
@@ -1027,6 +1030,9 @@ function beatTap(actor, $dot) {
     const b = readBoard();
     if (b.owner[idx] === BLOCK) return false;
     if (beat.phase === 'place') return placementTap(idx);
+    // Unclaimed cells that already hold dots (Pre-filled board) can only be
+    // taken by a burst next to them.
+    if (b.owner[idx] === NONE && b.stage[idx] > 0) { floatText(idx, 'Take it with a burst', 1, 'rtr-float--bad'); return false; }
     if (beat.phase === 'wait') {
         if (b.owner[idx] === BOT) { floatText(idx, 'Not yours', 1, 'rtr-float--bad'); return false; }
         return firstMove(idx);
@@ -1151,12 +1157,14 @@ function botChoose(b) {
     let best = null;
     for (let i = 0; i < b.owner.length; i++) {
         if (b.owner[i] !== BOT && b.owner[i] !== NONE) continue;
+        if (b.owner[i] === NONE && b.stage[i] > 0) continue; // only a burst can take these
         const after = simulateIncrement(cloneBoard(b), i, BOT);
         const now = material(after);
         let worst = now;
         if (Math.abs(now) < 1000) {
             for (let j = 0; j < after.owner.length; j++) {
                 if (after.owner[j] !== HUMAN && after.owner[j] !== NONE) continue;
+                if (after.owner[j] === NONE && after.stage[j] > 0) continue;
                 const v = material(simulateIncrement(cloneBoard(after), j, HUMAN));
                 if (v < worst) worst = v;
             }

@@ -11,7 +11,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove } from './modules/botLogic.js';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220d';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220e';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -3443,6 +3443,7 @@ function renderBlitzOptions() {
     const value = String($(this).data('value'));
     $(this).toggleClass('selected', String(opts[key]) === value);
   });
+  $('.blitz-options .blitz-group--fill').toggle(opts.board === 'prefilled');
   $('.blitz-options .blitz-group').each(function () {
     const sel = $(this).find('.blitz-opt.selected');
     $(this).find('.blitz-note').text(sel.data('note') || '');
