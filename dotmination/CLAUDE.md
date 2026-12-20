@@ -8,8 +8,9 @@ Read this before changing Dotmination for any platform.
 | Dev / staging | `game/dev/` in this repo | Same push; test here first, then copy to `game/` |
 | Google Play app (`com.dotmination`) | TWA shell in `Projects/Vivido design/dotmination-twa` | Loads the live web URL, so it updates with every web push. Rebuild only for store-listing or manifest changes. |
 | Discord Activity | the live web build (`game/modules/discord.js`) | Updates with the web push |
-| itch.io | zip of `game/` | Re-zip and upload by hand |
+| itch.io | zip of `game/` in `Apps\WebXR\Dotmination-itch` | Rebuild the zip (keep a `-before-...` backup), then `butler push <zip> vivido-design/dotmination:html5 --userversion <build>` |
 | DotminationVR + Quest app (`com.dotminationvr`) | `webxr/DotminationVR/` (separate A-Frame code) | Push; the Quest TWA loads the live VR URL |
+| DotminationVR on itch.io | zip in `Apps\WebXR\DotminationVR-itch` (same files as the repo folder minus README and scripts) | Rebuild from git, keep a `-before-update` backup, `butler push DotminationVR.zip vivido-design/dotminationvr:html5 --userversion <stacks-version>` |
 
 ## Do not update the Cordova project
 
