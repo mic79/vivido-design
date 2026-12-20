@@ -1,4 +1,4 @@
-// Dotmination - Real-Time mode
+// Dotmination - Blitz mode (called Real-Time before v51; the code and the URL still say realTimeResource)
 //
 // Two styles. The default is "beat" (see the Beat section below): the game
 // runs on a steady clock, both sides pick one cell per beat, and the moves
