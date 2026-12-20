@@ -12,7 +12,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <!-- Bump this whenever shipping a visible build (also bump script ?v= below).
        Meta name kept from StacksVR so the shared modules read window.STACKS_VERSION. -->
-  <meta name="stacks-version" content="0.2.41" />
+  <meta name="stacks-version" content="0.2.42" />
   <title>DotminationVR</title>
   <!-- Installable web app; also the base of the Meta Quest store package (Bubblewrap / TWA) -->
   <link rel="manifest" href="manifest.webmanifest" />
@@ -50,7 +50,7 @@
   <script src="lobby.js?v=22"></script>
   <script src="match-replay.js?v=20"></script>
   <script src="stacks-audio.js?v=27"></script>
-  <script src="game-menu.js?v=51"></script>
+  <script src="game-menu.js?v=52"></script>
   <script src="mixamo-body.js?v=27"></script>
   <script src="locomotion.js?v=22"></script>
   <script src="hand-input.js?v=16"></script>
@@ -641,10 +641,16 @@
               <a-text value="Same 200 maps as the app" position="0.30 0.062 0" align="right" width="0.30" color="#b4c8c8"></a-text>
               <!-- Original level list: Random + every unlocked level (number, 3 stars, best time) -->
               <a-entity id="menu-level" position="0 -0.022 0">
-                <a-entity class="menu-btn clickable" data-action="level-page-prev" id="menu-level-prev" position="-0.318 0 0.002"
-                  geometry="primitive: box; width: 0.036; height: 0.104; depth: 0.006"
+                <!-- Each side: page arrow on top, jump to the first / last level below -->
+                <a-entity class="menu-btn clickable" data-action="level-page-prev" id="menu-level-prev" position="-0.318 0.0265 0.002"
+                  geometry="primitive: box; width: 0.036; height: 0.051; depth: 0.006"
                   material="color: #3b6161; shader: flat">
-                  <a-text value="<" align="center" width="0.36" color="#ffffff" position="0 0 0.005"></a-text>
+                  <a-text value="<" align="center" width="0.5" color="#ffffff" position="0 0 0.005"></a-text>
+                </a-entity>
+                <a-entity class="menu-btn clickable" data-action="level-page-first" id="menu-level-first" position="-0.318 -0.0265 0.002"
+                  geometry="primitive: box; width: 0.036; height: 0.051; depth: 0.006"
+                  material="color: #3b6161; shader: flat">
+                  <a-text value="|<" align="center" width="0.42" color="#ffffff" position="0 0 0.005"></a-text>
                 </a-entity>
                 <a-entity id="menu-level-strip" geometry="primitive: plane; width: 0.58; height: 0.11"
                   material="shader: flat; transparent: true; opacity: 1"></a-entity>
@@ -663,10 +669,15 @@
                 <a-entity class="menu-btn clickable" data-action="level-tile-4" position="0.232 0 0.004"
                   geometry="primitive: box; width: 0.104; height: 0.104; depth: 0.002"
                   material="color: #ffffff; opacity: 0.001; transparent: true; shader: flat"></a-entity>
-                <a-entity class="menu-btn clickable" data-action="level-page-next" id="menu-level-next" position="0.318 0 0.002"
-                  geometry="primitive: box; width: 0.036; height: 0.104; depth: 0.006"
+                <a-entity class="menu-btn clickable" data-action="level-page-next" id="menu-level-next" position="0.318 0.0265 0.002"
+                  geometry="primitive: box; width: 0.036; height: 0.051; depth: 0.006"
                   material="color: #3b6161; shader: flat">
-                  <a-text value=">" align="center" width="0.36" color="#ffffff" position="0 0 0.005"></a-text>
+                  <a-text value=">" align="center" width="0.5" color="#ffffff" position="0 0 0.005"></a-text>
+                </a-entity>
+                <a-entity class="menu-btn clickable" data-action="level-page-last" id="menu-level-last" position="0.318 -0.0265 0.002"
+                  geometry="primitive: box; width: 0.036; height: 0.051; depth: 0.006"
+                  material="color: #3b6161; shader: flat">
+                  <a-text value=">|" align="center" width="0.42" color="#ffffff" position="0 0 0.005"></a-text>
                 </a-entity>
               </a-entity>
               <!-- Main menu row: How to Play (tutorial) · Settings (colours, background) · World Rankings (also your name) -->

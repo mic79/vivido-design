@@ -1174,6 +1174,13 @@
           this._levelPageManual = true;
           this._setLevelUI();
           break;
+        case 'level-page-first':
+        case 'level-page-last':
+          // Jump to the start (Blitz, Random, 1...) or the end of the list; _setLevelUI clamps it
+          this._levelPage = action === 'level-page-first' ? 0 : 100000;
+          this._levelPageManual = true;
+          this._setLevelUI();
+          break;
         case 'level-tile-0': case 'level-tile-1': case 'level-tile-2': case 'level-tile-3': case 'level-tile-4': {
           var entry = this._levelTiles && this._levelTiles[parseInt(action.slice(-1), 10)];
           var gt = document.querySelector('[dot-game]');
