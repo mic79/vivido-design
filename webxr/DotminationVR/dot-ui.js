@@ -103,6 +103,10 @@
       ctx.beginPath(); ctx.arc(cx + s * 0.24, cy - s * 0.24, s * 0.13, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.arc(cx - s * 0.16, cy + s * 0.42, s * 0.32, Math.PI, 0); ctx.fill();
       ctx.beginPath(); ctx.arc(cx + s * 0.26, cy + s * 0.3, s * 0.24, Math.PI, 0); ctx.fill();
+    } else if (kind === 'bolt') {
+      ctx.moveTo(cx + s * 0.12, cy - s * 0.5); ctx.lineTo(cx - s * 0.3, cy + s * 0.06); ctx.lineTo(cx - s * 0.02, cy + s * 0.06);
+      ctx.lineTo(cx - s * 0.12, cy + s * 0.5); ctx.lineTo(cx + s * 0.3, cy - s * 0.06); ctx.lineTo(cx + s * 0.02, cy - s * 0.06);
+      ctx.closePath(); ctx.fill();
     } else if (kind === 'x') {
       ctx.moveTo(cx - s * 0.3, cy - s * 0.3); ctx.lineTo(cx + s * 0.3, cy + s * 0.3);
       ctx.moveTo(cx + s * 0.3, cy - s * 0.3); ctx.lineTo(cx - s * 0.3, cy + s * 0.3);
@@ -862,6 +866,11 @@
         e.stars = 0;
         e.buttons = [{ id: 'retry', label: 'Retry', icon: 'undo', primary: true }];
       }
+    } else if (solo && info.blitz) {
+      // Blitz: time and score; change the options or go again
+      e.title = winner === 'blue' ? 'You Win!' : (winner === 'red' ? 'You Lose!' : 'Draw!');
+      e.sub = (info.time || '') + '  ·  ' + (this.modes.scores.blue | 0) + ' – ' + (this.modes.scores.red | 0);
+      e.buttons = [{ id: 'blitz-options', label: 'Options', icon: 'menu' }, { id: 'blitz-again', label: 'Play again', icon: 'bolt', primary: true }];
     } else if (solo) {
       // Random mode: stars by time when you win; Retry / Next either way
       e.stars = winner === 'blue' ? (info.stars || 1) : 0;
@@ -1078,6 +1087,8 @@
         this.onMatchStarted({ blue: 'local', red: '__BOT__' }, Date.now(), true, seed);
       }
     } else if (id === 'next-map') { this.setLevel(0); this.startOfflineBotMatch(); }
+    else if (id === 'blitz-again') { this.setLevel(-1); this.startOfflineBotMatch({ skipBlitzCard: true }); }
+    else if (id === 'blitz-options') { this.setLevel(-1); if (this._showBlitzOptions) this._showBlitzOptions(); }
     else if (id === 'rematch' && typeof global.startLobbyMatch === 'function') global.startLobbyMatch();
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1250,7 +1250,7 @@
       var gl = document.querySelector('[dot-game]');
       var cl = gl && gl.components && gl.components['dot-game'];
       var info = cl && cl.levelInfo ? cl.levelInfo() : { level: 1, max: 1, best: null };
-      var entries = [0];
+      var entries = [-1, 0];   // Blitz, Random, then the levels
       for (var n = 1; n <= info.max; n++) entries.push(n);
       var cur = entries.indexOf(info.level);
       if (!this._levelPageManual) this._levelPage = cur - 2;
@@ -1309,7 +1309,12 @@
         ctx.restore();
         if (sel) { ctx.lineWidth = 5; ctx.strokeStyle = pink; U.roundRect(ctx, x, y, w, h, 18); ctx.stroke(); }
         var fg = sel ? pink : '#ffffff';
-        if (lv === 0) {
+        if (lv === -1) {
+          U.icon(ctx, 'bolt', x + w / 2, y + 74, 80, fg);
+          ctx.font = '700 40px ' + U.FONT;
+          ctx.fillStyle = fg;
+          ctx.fillText('Blitz', x + w / 2, y + 150);
+        } else if (lv === 0) {
           U.icon(ctx, 'shuffle', x + w / 2, y + 74, 76, fg);
           ctx.font = '700 40px ' + U.FONT;
           ctx.fillStyle = fg;
@@ -2302,7 +2307,7 @@
         text(res, P(0.043), cy + 1, 24, '#ffffff', '700', 'center');
         text((m.playerScore | 0) + ' – ' + (m.opponentScore | 0), P(0.092), cy, 32, '#ffffff', '700');
         var what = 'vs ' + (m.opponentName || (m.bot ? 'Bot' : 'Player')) + '  ·  ' +
-          (m.level ? 'Level ' + m.level : (m.bot ? 'Random map' : 'PvP'));
+          (m.blitz ? 'Blitz' : m.level ? 'Level ' + m.level : (m.bot ? 'Random map' : 'PvP'));
         text(what, P(0.2), cy, 26, TEXT2, '400');
         var meta = pm.durationMs ? o.fmt(pm.durationMs) : '';
         if (m.timestamp) {

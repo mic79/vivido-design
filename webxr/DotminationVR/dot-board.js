@@ -13,7 +13,8 @@
   var STEP_MS = 100;     // original gsap.delayedCall(0.1, incrementDotStage)
   // Original palette (style.css). Owner code 1 = blue seat = you = original player--2 (#E11168),
   // code 2 = red seat = bot / opponent = original player--1 (#12DACE). Neutral #7f7f7f.
-  var DEFAULT_COLORS = { 0: '#7f7f7f', 1: '#E11168', 2: '#12DACE' };
+  // Code 3 = grey pre-filled dots (Blitz "Pre-filled" board), code 4 = blocked cell (Blitz "Blocked").
+  var DEFAULT_COLORS = { 0: '#7f7f7f', 1: '#E11168', 2: '#12DACE', 3: '#9a9a9a', 4: '#2c323b' };
   // .dot.stage--N box-shadow rings: [spread px, alpha] — drawn largest first
   var RINGS = {
     1: [[19.2, 0.1], [14.4, 0.2], [9.6, 0.3], [4.8, 0.4]],
@@ -61,6 +62,9 @@
     this._hover = [-1, -1];
     this._botChoice = -1;
     this._highlights = [];  // tutorial: pulsing "tap here" rings
+    this._marks = [];       // Blitz: picked cells [{ i, color, dashed }]
+    this._bar = null;       // Blitz: beat bar { frac, color }
+    this._barMesh = this._barTrack = this._markRings = null;   // rebuilt with the field
     this._queue = [];
     this._stepAt = 0;
     this._fx = [];       // ripples + floating texts
@@ -155,7 +159,8 @@
       }
     }
     // Which way each owner's stacks point (board local z): blue seat (code 1) at +z
-    this.sideSign = { 1: 1, 2: -1 };
+    // Grey and blocked cells lie flat (0), facing both players alike.
+    this.sideSign = { 1: 1, 2: -1, 3: 0, 4: 0 };
     this.root.add(this._coreMesh);
     for (var m = 0; m < MAX_RINGS; m++) this.root.add(this._ringMeshes[m]);
   };
@@ -267,12 +272,18 @@
       var o = this.dispOwner[i];
       var size = this._size[i];
       var k;
+      if (o === 4) {   // blocked cell: a flat dark disc, no rings
+        this._coreMesh.setColorAt(i, this._c3.set(this.colors[4]));
+        this._place(this._coreMesh, i, x, y, 0.0006, 11 * mpp);
+        for (k = 0; k < MAX_RINGS; k++) this._place(this._ringMeshes[k], i, x, y, 0, zero);
+        continue;
+      }
       if (o === 0 || size <= 0.05) {
         this._place(this._coreMesh, i, x, y, 0, zero);
         for (k = 0; k < MAX_RINGS; k++) this._place(this._ringMeshes[k], i, x, y, 0, zero);
         continue;
       }
-      var sign = this.sideSign[o] || 1;
+      var sign = this.sideSign[o] != null ? this.sideSign[o] : 1;
       var coreCss = 5.12 * Math.max(0, size);
       var col = this.colors[o] || this.colors[0];
       var zOf = function (rCss) { return sign * STACK_DEPTH * Math.max(0, 1 - rCss / HALO_PX); };
@@ -423,6 +434,34 @@
   };
 
   View.prototype.busy = function () { return this._queue.length > 0; };
+
+  /** Blitz: rings on the cells each side picked this beat. list: [{ i, color, dashed }] */
+  View.prototype.setMarks = function (list) {
+    this._marks = (list || []).slice();
+    this._dirty = true;
+  };
+  /** Blitz: the beat bar under the field. frac 0..1 (null hides it). */
+  View.prototype.setBar = function (frac, color) {
+    if (frac == null) { this._bar = null; if (this._barMesh) this._barMesh.visible = this._barTrack.visible = false; return; }
+    this._bar = { frac: Math.max(0, Math.min(1, frac)), color: color || '#ffffff' };
+    if (!this._barMesh) {
+      var W = (this.pxW - 2 * M) * METERS_PER_PX, h = 0.012;
+      var y = -(this.pxH / 2 + 14) * METERS_PER_PX;
+      var geo = new THREE.PlaneGeometry(1, 1);
+      geo.translate(0.5, 0, 0);           // grows from the left edge
+      this._barTrack = new THREE.Mesh(geo, ovMat(0.25));
+      this._barMesh = new THREE.Mesh(geo, ovMat(0.95));
+      [this._barTrack, this._barMesh].forEach(function (m, k) {
+        m.position.set(-W / 2, y, OV_Z + k * 0.0002); m.renderOrder = OV_ORDER; m.frustumCulled = false;
+        this.root.add(m);
+      }, this);
+      this._barTrack.scale.set(W, h, 1);
+      this._barW = W; this._barH = h;
+    }
+    this._barTrack.visible = this._barMesh.visible = true;
+    this._barMesh.scale.set(Math.max(1e-4, this._barW * this._bar.frac), this._barH, 1);
+    this._barMesh.material.color.set(this._bar.color);
+  };
 
   View.prototype.setHighlights = function (list) {
     this._highlights = (list || []).slice();
@@ -613,7 +652,7 @@
       var p = this._cellXY(i), o = this.dispOwner[i];
       var hovered = this._hover[0] === i || this._hover[1] === i;
       // Empty: 5% dot (15% on hover), tinted in the current player's colour, opacity 0.4
-      var rad = (o === 0 || this._size[i] <= 0.05) ? Math.max(64 * (hovered ? 0.15 : 0.05) / 2 * K, 1.6 * K) * cp : 0;
+      var rad = (o !== 4 && (o === 0 || this._size[i] <= 0.05)) ? Math.max(64 * (hovered ? 0.15 : 0.05) / 2 * K, 1.6 * K) * cp : 0;
       this._place(em, i, p.x, p.y, OV_Z, rad);
     }
     em.instanceMatrix.needsUpdate = true;
@@ -629,6 +668,26 @@
       }
       ring.position.set(q.x, q.y, OV_Z); ring.scale.setScalar(R * cp);
     }
+    this._markRings = this._markRings || [];
+    var mk;
+    for (mk = 0; mk < this._marks.length; mk++) {
+      var mm = this._marks[mk], mr = this._markRings[mk];
+      if (!mr) {
+        mr = this._markRings[mk] = [
+          new THREE.Mesh(this._ovRingGeo, ovMat(0.95)),
+          new THREE.Mesh(dashedRingGeo(28.75 * K * cp, 31.25 * K * cp, 6 * K * cp, 5 * K * cp), ovMat(0.95))
+        ];
+        mr.forEach(function (m) { m.renderOrder = OV_ORDER; m.frustumCulled = false; this.root.add(m); }, this);
+      }
+      var mp = this._cellXY(mm.i), off = mk * 0.00005;
+      var use = mr[mm.dashed ? 1 : 0], other = mr[mm.dashed ? 0 : 1];
+      other.visible = false;
+      use.visible = mm.i >= 0 && mm.i < this.layout.count;
+      use.position.set(mp.x, mp.y, OV_Z + off);
+      if (!mm.dashed) use.scale.setScalar((mk ? 34 : 30) * K * cp);  // two picks on one cell stay visible
+      use.material.color.set(mm.color || '#ffffff');
+    }
+    for (; mk < this._markRings.length; mk++) this._markRings[mk][0].visible = this._markRings[mk][1].visible = false;
     var bc = this._botChoice;
     this._botRing.visible = bc >= 0 && bc < this.layout.count;
     if (this._botRing.visible) {

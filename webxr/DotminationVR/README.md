@@ -44,7 +44,11 @@ The original game is not modified. DotminationVR acts as an original client:
   - A VR host above slot 1 re-checks lower slots every 15 s, because originals always scan from slot 1.
 - **Not carried over:** spectators, avatars, replays to the opponent, and the 25 s turn timer. The original has none of these.
 
-The experimental Real-Time mode of the original is deliberately not included.
+**Blitz** (`dot-blitz.js`) is the flat game's real-time "beat" mode, solo against the bot. It is the first tile
+(level -1) in the level strip. Each beat both sides pick a cell, then the picks land one after the other, and who
+goes first alternates. A move is lost if its cell changed hands first. Chains use the fast ripple. The options
+(opening, board, pie rule, head start) are shared with the flat game through `localStorage['dotmination.blitzOptions']`.
+Blitz is not available online or in cross-play yet.
 
 Progress is saved in `localStorage['dotminationvr-progress']` in the same shape the app uses:
 `{level, levels:{levelN:{time}}}`.

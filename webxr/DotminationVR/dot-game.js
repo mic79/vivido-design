@@ -332,12 +332,12 @@
       return { level: this.level, max: max, best: entry && entry.time ? entry.time : null };
     },
 
-    /** 0 = Random map, 1..unlocked = level. Clamped. Saved like the original. */
+    /** -1 = Blitz, 0 = Random map, 1..unlocked = level. Clamped. Saved like the original. */
     setLevel: function (n) {
       var max = maxUnlocked(this.progress);
       n = Math.round(Number(n) || 0);
-      if (n > max) n = 0;           // wrap: past the last unlocked level → Random
-      if (n < 0) n = max;
+      if (n > max) n = -1;          // wrap: past the last unlocked level → Blitz
+      if (n < -1) n = max;
       this.level = n;
       this.progress.level = n;
       saveProgress(this.progress);
@@ -683,6 +683,7 @@
       if (this._tutorial) return 'How to play';
       if (this._dualBotPreview) return 'Demo';
       if (global.isMultiplayer) return 'Multiplayer';
+      if (this.matchActive ? this._blitzMatch : this.level === -1) return 'Blitz';
       var lvl = this.matchActive ? this._levelMatch : (this.level || 0);
       return lvl > 0 ? 'Level ' + lvl : 'Random';
     },
@@ -690,6 +691,7 @@
     _modeTitle: function () {
       if (this._levelMatch) return 'LEVEL ' + this._levelMatch;
       if (global.isMultiplayer) return 'MULTIPLAYER';
+      if (this._blitzMatch) return 'BLITZ';
       return 'RANDOM';
     },
 
@@ -712,7 +714,7 @@
         var info = this.levelInfo();
         lines = ['DOTMINATION', info.level > 0
           ? 'Level ' + info.level + (info.best ? '  ·  best ' + info.best : '') + '  ·  START to play'
-          : 'Random map  ·  START to play'];
+          : (info.level === -1 ? 'Blitz  ·  START to play' : 'Random map  ·  START to play')];
         color = '#9fb3c8';
       } else if (!this.matchActive) {
         lines = ['DOTMINATION!', this._resultSegs ? this._resultSegs() : (this._resultLine || scoreSegs)];
@@ -1138,7 +1140,8 @@
       } else if (SA && SA.ping && (!ripple || kind === 'grow')) {
         board._pitch = (board._pitch || 0) + 1;
         var rate = 1.0 + 0.05 * (board._pitch - 1);
-        SA.ping(ripple ? rate : Math.min(3, rate), vol);
+        // Blitz chains run fast: keep the pitch from climbing out of reach
+        SA.ping(ripple ? (this._blitzMatch ? Math.min(2, rate) : rate) : Math.min(3, rate), vol);
       }
       if (kind === 'burst' && this._mySeatSide()) {
         this._pulseHaptic(document.getElementById('rightHand'), 0.35, 25); // original navigator.vibrate
@@ -2235,6 +2238,7 @@
             winner: winner,
             sub: sub,
             level: endInfo.level,
+            blitz: !!selfEnd._blitzMatch,
             stars: endInfo.stars,
             time: endInfo.time,
             isBest: endInfo.isBest,
@@ -3003,6 +3007,7 @@
         side: side,
         player: snap,
         level: this._levelMatch || 0,
+        blitz: !!this._blitzMatch,
         hasReplay: true
       };
       global.StacksStats.saveMatch(record);

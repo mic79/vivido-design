@@ -19,8 +19,10 @@
   var STAGES = 5;
   var ROWS = 9;
   var COLS = 5;
-  var OWNER = { none: 0, blue: 1, red: 2, virus: 3 };
-  var OWNER_NAME = ['none', 'blue', 'red', 'virus'];
+  // grey: a neutral cell that already holds dots (Blitz "Pre-filled" board); nobody can tap it,
+  // a burst next to it takes it. block: a blocked cell (Blitz "Blocked" board), out of play.
+  var OWNER = { none: 0, blue: 1, red: 2, grey: 3, virus: 3, block: 4 };
+  var OWNER_NAME = ['none', 'blue', 'red', 'grey', 'block'];
   var CHAIN_CAP = 4000; // safety only — original has none
 
   // Chain method (SETTINGS → CHAINS). 'ripple' = the flatscreen dev version's new chain
@@ -30,6 +32,8 @@
   var CHAIN_KEY = 'dotminationvr.chain.v1';
   var RIPPLE_HOP = 180;     // ms per ring outward (delayForHop hop 0.18)
   var RIPPLE_STAGGER = 70;  // ms between dots of one ring (stagger 0.07)
+  // Blitz runs the ripple faster (flatscreen delayForHop: hop 0.12, stagger 0.03)
+  var BLITZ_HOP = 120, BLITZ_STAGGER = 30;
   function loadChainMode() {
     try { return localStorage.getItem(CHAIN_KEY) === 'classic' ? 'classic' : 'ripple'; } catch (e) { return 'ripple'; }
   }
@@ -97,15 +101,34 @@
     this.layout = layoutFor(rows, cols);
     this.owner = new Uint8Array(this.layout.count);
     this.stage = new Uint8Array(this.layout.count);
+    this._nbs = null;   // neighbour lists without blocked cells (null = the layout's own)
   }
   State.prototype.clone = function () {
     var s = Object.create(State.prototype);
     s.layout = this.layout;
     s.owner = new Uint8Array(this.owner);
     s.stage = new Uint8Array(this.stage);
+    s._nbs = this._nbs;
     return s;
   };
-  State.prototype.clear = function () { this.owner.fill(0); this.stage.fill(0); };
+  State.prototype.clear = function () { this.owner.fill(0); this.stage.fill(0); this._nbs = null; };
+  /** Neighbour lists in play: blocked cells take no part in chains. */
+  State.prototype.nbs = function () { return this._nbs || this.layout.neighbors; };
+  /** Rebuild the neighbour lists from the blocked cells (owner 'block') on the board. */
+  State.prototype.refreshBlocked = function () {
+    var owner = this.owner, any = false;
+    for (var i = 0; i < owner.length; i++) if (owner[i] === OWNER.block) { any = true; break; }
+    if (!any) { this._nbs = null; return; }
+    this._nbs = this.layout.neighbors.map(function (list, i) {
+      if (owner[i] === OWNER.block) return [];
+      return list.filter(function (k) { return owner[k] !== OWNER.block; });
+    });
+  };
+  /** Blitz "Blocked" board: these cells are out of play. */
+  State.prototype.setBlocked = function (cells) {
+    for (var k = 0; k < cells.length; k++) { this.owner[cells[k]] = OWNER.block; this.stage[cells[k]] = 0; }
+    this.refreshBlocked();
+  };
   State.prototype.count = function (who) {
     var c = code(who), n = 0;
     for (var i = 0; i < this.owner.length; i++) if (this.owner[i] === c) n++;
@@ -140,7 +163,7 @@
     if (!this.canTap(c, i, opts.ownOnly)) return null;
     var mode = opts.chain === 'classic' || opts.chain === 'ripple' ? opts.chain : chainMode;
     if (mode === 'ripple') return this._applyRipple(c, i, opts);
-    var owner = this.owner, stage = this.stage, nbs = this.layout.neighbors;
+    var owner = this.owner, stage = this.stage, nbs = this.nbs();
     var n = owner.length;
     var pending = new Uint16Array(n);
     var res = { cell: i, owner: c, bursts: 0, captured: 0, steps: opts.noSteps ? null : [] };
@@ -149,7 +172,7 @@
     var next = i;
     while (next >= 0 && guard++ < CHAIN_CAP) {
       pending[next]--;
-      if (owner[next] !== 0 && owner[next] !== c) res.captured++;
+      if (owner[next] !== 0 && owner[next] !== 3 && owner[next] !== c) res.captured++;
       if (stage[next] < STAGES) {
         stage[next] += 1;
         owner[next] = c;
@@ -173,7 +196,7 @@
   /** One dot's increment (shared by both chain methods). Returns true if it burst. */
   function hitDot(st, idx, c, res, t) {
     var owner = st.owner, stage = st.stage;
-    if (owner[idx] !== 0 && owner[idx] !== c) res.captured++;
+    if (owner[idx] !== 0 && owner[idx] !== 3 && owner[idx] !== c) res.captured++;
     if (stage[idx] < STAGES) {
       stage[idx] += 1;
       owner[idx] = c;
@@ -183,7 +206,7 @@
     stage[idx] = 0;
     owner[idx] = 0;
     res.bursts++;
-    if (res.steps) res.steps.push({ i: idx, o: 0, s: 0, kind: 'burst', nb: st.layout.neighbors[idx], by: c, t: t });
+    if (res.steps) res.steps.push({ i: idx, o: 0, s: 0, kind: 'burst', nb: st.nbs()[idx], by: c, t: t });
     return true;
   }
 
@@ -196,14 +219,15 @@
     var jobs = [];   // { at, seq, i, d } — run in time order, ties in scheduling order
     var seq = 0, guard = 0;
     var self = this;
+    var hop = opts.fast ? BLITZ_HOP : RIPPLE_HOP, stagger = opts.fast ? BLITZ_STAGGER : RIPPLE_STAGGER;
     function spread(from, d, now) {
-      var list = self.layout.neighbors[from];
+      var list = self.nbs()[from];
       for (var k = 0; k < list.length; k++) {
         var delay;
         if (d === 1 && k === 0) delay = 0;
         else {
-          var remaining = (d - 1) * RIPPLE_HOP + k * RIPPLE_STAGGER - now;
-          delay = remaining > 20 ? remaining : RIPPLE_STAGGER;
+          var remaining = (d - 1) * hop + k * stagger - now;
+          delay = remaining > 20 ? remaining : stagger;
         }
         jobs.push({ at: now + delay, seq: seq++, i: list[k], d: d });
       }
@@ -313,6 +337,7 @@
       this.owner[i] = snap.o.charCodeAt(i) - 48;
       this.stage[i] = snap.s.charCodeAt(i) - 48;
     }
+    this.refreshBlocked();
     return true;
   };
 
