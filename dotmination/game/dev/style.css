@@ -2005,3 +2005,54 @@ footer .rts {
   from { transform: translate(-50%, -50%) scale(1.3); opacity: 0; }
   to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
 }
+
+/* --- Blitz: options menu and blocked cells -------------------------------- */
+.blitz-options { text-align: center; }
+.blitz-group { margin-bottom: 14px; }
+.blitz-group h3 { font-size: 0.95rem; margin: 0 0 6px; }
+.blitz-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.blitz-opt {
+  border: 2px solid rgba(127, 127, 127, 0.35);
+  background: transparent;
+  color: inherit;
+  border-radius: 18px;
+  padding: 5px 14px;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.blitz-opt.selected {
+  border-color: var(--color-2);
+  background: var(--color-2);
+  color: #fff;
+}
+.blitz-note {
+  min-height: 2.4em;
+  margin: 6px 0 0;
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+.dot.rtr-blocked {
+  opacity: 1 !important;
+  pointer-events: none;
+}
+.dot.rtr-blocked::before { display: none; }
+.dot.rtr-blocked::after {
+  opacity: 0.55;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: #9a9a9a;
+  -webkit-mask: none;
+  mask: none;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+/* Unclaimed cells that already hold dots (Pre-filled board) */
+.rtr-beat-style .dot[class*="stage--"]:not(.player--1):not(.player--2) {
+  filter: grayscale(1);
+}

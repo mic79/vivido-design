@@ -11,7 +11,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove } from './modules/botLogic.js';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220c';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220d';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -499,11 +499,14 @@ function buildDotNeighbors() {
     boxes.push({ l: left, r: left + dot_size, t: top, b: top + dot_size });
   });
   const inset = dot_size * 0.005;
+  // Blitz can block cells: they take no part in chains.
+  const blocked = dots.map(function () { return this.classList.contains("rtr-blocked"); }).get();
   dotNeighbors = boxes.map((origin, index) => {
+    if (blocked[index]) return [];
     const hit = { l: origin.l - inset, r: origin.r + inset, t: origin.t - inset, b: origin.b + inset };
     const list = [];
     for (let k = 0; k < boxes.length; k++) {
-      if (k === index) continue;
+      if (k === index || blocked[k]) continue;
       const box = boxes[k];
       if (!(box.r < hit.l || box.l > hit.r || box.b < hit.t || box.t > hit.b)) list.push(k);
     }
@@ -1524,7 +1527,8 @@ function showMenuView(view) {
     settings: "Settings",
     "mode-regular": "Levels",
     "mode-random": "Random",
-    "mode-multiplayer": "Multiplayer"
+    "mode-multiplayer": "Multiplayer",
+    "mode-blitz": "Blitz"
   };
   $(".main-menu-modal .menu-view").removeClass("active");
   const viewEl = $(".main-menu-modal .menu-view-" + view);
@@ -1724,8 +1728,10 @@ $('.level, .random, .multiplayer, .rts, .mode-modal .backdrop').on('click', func
   const view = $(this).hasClass('level') ? 'mode-regular'
     : $(this).hasClass('random') ? 'mode-random'
     : $(this).hasClass('multiplayer') ? 'mode-multiplayer'
+    : $(this).hasClass('rts') ? 'mode-blitz'
     : 'main';
   openMainMenu(view);
+  if (view === 'mode-blitz') renderBlitzOptions();
 });
 
 // Update difficulty option handler to match level selection pattern
@@ -3372,6 +3378,7 @@ $('.main-menu-modal .menu-view').on('click', '[data-mode]', function(e) {
     rtrMode.stopRealTimeResourceGame();
   }
 
+  const previousMode = gameMode;
   gameMode = newMode;
 
   if (isMultiplayer && gameMode !== 'multiplayer') { 
@@ -3418,18 +3425,51 @@ $('.main-menu-modal .menu-view').on('click', '[data-mode]', function(e) {
     $('.main-menu-modal [data-mode]').removeClass('selected');
     $(this).addClass('selected');
   } else if (gameMode === 'realTimeResource') {
-    $('body')
-      .removeClass('mode-regular mode-random mode-multiplayer modal-open')
-      .addClass('mode-realTimeResource'); 
+    // Blitz: show its options first; "Play Blitz" starts the match.
+    gameMode = previousMode; // the current game keeps running until then
     $('.main-menu-modal [data-mode]').removeClass('selected');
     $(this).addClass('selected');
-    $('.main-menu-modal, .mode-modal').removeClass('active');
-    $('body').removeClass('modal-open');
-    var newUrl = window.location.pathname + '?mode=realTimeResource';
-    window.history.replaceState({}, document.title, newUrl);
-    startAnim(); // This will trigger rtrMode.startRealTimeResourceGame()
-    return; 
+    showMenuView('mode-blitz');
+    renderBlitzOptions();
+    return;
   }
+});
+
+// --- Blitz options -----------------------------------------------------------
+function renderBlitzOptions() {
+  const opts = rtrMode.getBlitzOptions();
+  $('.blitz-options .blitz-opt').each(function () {
+    const key = $(this).data('key');
+    const value = String($(this).data('value'));
+    $(this).toggleClass('selected', String(opts[key]) === value);
+  });
+  $('.blitz-options .blitz-group').each(function () {
+    const sel = $(this).find('.blitz-opt.selected');
+    $(this).find('.blitz-note').text(sel.data('note') || '');
+  });
+}
+
+$('.main-menu-modal .menu-view-mode-blitz').on('click', '.blitz-opt', function (e) {
+  e.preventDefault();
+  e.stopPropagation();
+  rtrMode.setBlitzOption($(this).data('key'), String($(this).data('value')));
+  renderBlitzOptions();
+});
+
+$('.main-menu-modal .menu-view-mode-blitz').on('click', '.btn-play-blitz', function (e) {
+  e.preventDefault();
+  e.stopPropagation();
+  gameMode = 'realTimeResource';
+  $('body')
+    .removeClass('mode-regular mode-random mode-multiplayer modal-open')
+    .addClass('mode-realTimeResource');
+  $('.main-menu-modal [data-mode]').removeClass('selected');
+  $('.main-menu-modal [data-mode="realTimeResource"]').addClass('selected');
+  $('.main-menu-modal, .mode-modal').removeClass('active');
+  var newUrl = window.location.pathname + '?mode=realTimeResource';
+  window.history.replaceState({}, document.title, newUrl);
+  rtrMode.stopRealTimeResourceGame();
+  startAnim(); // This will trigger rtrMode.startRealTimeResourceGame()
 });
 
 // Handler specifically for Level Selection Buttons
@@ -3591,6 +3631,7 @@ try {
         setDotsFunc: setDots,
         buildMapFromStringFunc: buildMapFromString,
         burstTogetherFunc: burstTogether,
+        rebuildDotNeighborsFunc: buildDotNeighbors,
         getDotNeighborsFunc: function () {
           if (dotNeighbors.length !== dots.length) buildDotNeighbors();
           return dotNeighbors;

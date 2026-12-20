@@ -82,9 +82,60 @@ const CONFIG = {
     } catch (e) { /* keep the defaults */ }
 })();
 
+// --- Blitz options (beat style) -------------------------------------------------
+// Picked in the menu (Blitz) and remembered; the URL can override them:
+//   &rtOpening=classic|random|placement  &rtBoard=open|blocked|prefilled
+//   &rtPie=1  &rtHandicap=-1|0|1|2
+const OPTION_VALUES = {
+    opening: ['classic', 'random', 'placement'],
+    board: ['open', 'blocked', 'prefilled'],
+    pie: [false, true],
+    handicap: [-1, 0, 1, 2]
+};
+const OPTION_DEFAULTS = { opening: 'classic', board: 'open', pie: false, handicap: 0 };
+const OPTIONS_KEY = 'dotmination.blitzOptions';
+const options = Object.assign({}, OPTION_DEFAULTS);
+
+function cleanOption(key, value) {
+    if (key === 'pie') value = value === true || value === 'true' || value === '1' || value === 1;
+    if (key === 'handicap') value = Number(value);
+    return OPTION_VALUES[key].includes(value) ? value : undefined;
+}
+
+(function loadOptions() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(OPTIONS_KEY) || '{}');
+        Object.keys(OPTION_DEFAULTS).forEach((k) => {
+            const v = cleanOption(k, saved[k]);
+            if (v !== undefined) options[k] = v;
+        });
+    } catch (e) { /* keep the defaults */ }
+    try {
+        const p = new URLSearchParams(window.location.search);
+        const url = { opening: p.get('rtOpening'), board: p.get('rtBoard'), pie: p.get('rtPie'), handicap: p.get('rtHandicap') };
+        Object.keys(url).forEach((k) => {
+            if (url[k] === null) return;
+            const v = cleanOption(k, url[k]);
+            if (v !== undefined) options[k] = v;
+        });
+    } catch (e) { /* ignore */ }
+})();
+
+export function getBlitzOptions() {
+    return Object.assign({}, options);
+}
+
+export function setBlitzOption(key, value) {
+    const v = cleanOption(key, value);
+    if (v === undefined) return getBlitzOptions();
+    options[key] = v;
+    try { localStorage.setItem(OPTIONS_KEY, JSON.stringify(options)); } catch (e) { /* ignore */ }
+    return getBlitzOptions();
+}
+
 const STAGE_MAX = 5;
 const TICK_MS = 100;
-const NONE = 0, BOT = 1, HUMAN = 2; // owners on the board model (BOT = player--1)
+const NONE = 0, BOT = 1, HUMAN = 2, BLOCK = 3; // owners on the board model (BOT = player--1); BLOCK = a blocked cell
 
 // --- State --------------------------------------------------------------------
 let running = false;
@@ -113,6 +164,7 @@ let mainStopTimer = null;
 let mainSetDots = null;
 let mainGetDotNeighbors = null;
 let mainBurstTogether = null;
+let mainRebuildNeighbors = null;
 
 let $player1ScoreDisplay = null;
 let $player2ScoreDisplay = null;
@@ -131,6 +183,7 @@ export function initialize(refs) {
     mainSetDots = refs.setDotsFunc;
     mainGetDotNeighbors = refs.getDotNeighborsFunc;
     mainBurstTogether = refs.burstTogetherFunc;
+    mainRebuildNeighbors = refs.rebuildDotNeighborsFunc;
     $player1ScoreDisplay = $('#player-1-score');
     $player2ScoreDisplay = $('#player-2-score');
 }
@@ -144,10 +197,13 @@ export function startRealTimeResourceGame() {
 
     mainDots.removeClass(function (index, className) {
         return (className.match(/(^|\s)(stage--|player--)\S+/g) || []).join(' ');
-    }).attr('data-increment', '0');
+    }).removeClass('rtr-blocked').attr('data-increment', '0');
 
-    mainDots.eq(6).addClass('stage--5 ' + mainPlayerArray[0]);
-    mainDots.eq(33).addClass('stage--5 ' + mainPlayerArray[1]);
+    if (CONFIG.STYLE === 'beat') setUpBoard();
+    else {
+        mainDots.eq(6).addClass('stage--5 ' + mainPlayerArray[0]);
+        mainDots.eq(33).addClass('stage--5 ' + mainPlayerArray[1]);
+    }
 
     $('.field').removeClass(mainPlayerArray.join(' ')).addClass(mainPlayerArray[1]);
     if (typeof gsap !== 'undefined') {
@@ -193,6 +249,10 @@ function resetModeState() {
     queued = [null, null];
     regenMult = [1, 1];
     resetBeat();
+    if ($('.dot.rtr-blocked').length) {
+        $('.dot').removeClass('rtr-blocked');
+        if (typeof mainRebuildNeighbors === 'function') mainRebuildNeighbors();
+    }
     $('.dot').removeClass('rtr-aim');
     $('.rtr-hint, .rtr-cost, .rtr-float').remove();
     unbindHover();
@@ -210,7 +270,7 @@ function readBoard() {
     const owner = [], stage = [];
     mainDots.each(function () {
         const $d = $(this);
-        owner.push($d.hasClass(mainPlayerArray[0]) ? BOT : ($d.hasClass(mainPlayerArray[1]) ? HUMAN : NONE));
+        owner.push($d.hasClass('rtr-blocked') ? BLOCK : $d.hasClass(mainPlayerArray[0]) ? BOT : ($d.hasClass(mainPlayerArray[1]) ? HUMAN : NONE));
         stage.push(mainGetStageNumber($d) || 0);
     });
     return { owner, stage };
@@ -555,10 +615,15 @@ function unbindHover() {
 function showRulesHint() {
     $('.rtr-hint').remove();
     if (CONFIG.STYLE === 'beat') {
+        // Only the first few games: after that it just hides the board.
+        let seen = 0;
+        try { seen = Number(localStorage.getItem('dotmination.blitzHints')) || 0; localStorage.setItem('dotmination.blitzHints', String(seen + 1)); } catch (e) { /* ignore */ }
+        if (seen >= 3) return;
         const $b = $('<div class="rtr-hint">' +
             '<b>Pick one of your cells (or an empty one) each beat.</b> Tap another cell to change your pick.<br>' +
             'When the bar runs out, both picks land. <b>The bar shows who goes first</b>; that swaps every beat.<br>' +
-            'If the first move takes or empties the cell you picked, your move is lost.' +
+            'If the first move takes or empties the cell you picked, your move is lost.<br>' +
+            '<b>The game starts with your first move.</b> Options: Menu → Blitz.' +
             '</div>').appendTo('.field');
         hintTimeout = setTimeout(() => $b.addClass('gone'), CONFIG.HINT_MS);
         return;
@@ -584,7 +649,7 @@ function material(b) {
     let mine = 0, theirs = 0, myCells = 0, theirCells = 0;
     for (let i = 0; i < b.owner.length; i++) {
         const o = b.owner[i];
-        if (o === NONE) continue;
+        if (o !== BOT && o !== HUMAN) continue;
         const front = touchesOwn(b, i, o === BOT ? HUMAN : BOT);
         const v = 1 + b.stage[i] * (front ? 0.3 : 0.05);
         if (o === BOT) { myCells++; mine += v; } else { theirCells++; theirs += v; }
@@ -724,19 +789,211 @@ function later(fn, ms) {
     return id;
 }
 
+// --- Board set-up for the Blitz options ---------------------------------------
+// The board is point-symmetric: cell i mirrors cell 39 - i (6 and 33 are the
+// classic starts). Everything random is mirrored, so neither side gets a
+// better start.
+const mirror = (i) => mainDots.length - 1 - i;
+
+function setStage($d, stage, actor) {
+    $d.removeClass('stage--1 stage--2 stage--3 stage--4 stage--5 ' + mainPlayerArray.join(' '));
+    if (stage > 0) $d.addClass('stage--' + stage);
+    if (actor === 0 || actor === 1) $d.addClass(mainPlayerArray[actor]);
+}
+
+function shuffled(list) {
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
+
+function setUpBoard() {
+    const n = mainDots.length;
+    const half = Math.floor(n / 2);
+    const topHalf = [];
+    for (let i = 0; i < half; i++) topHalf.push(i);
+    const used = new Set();
+    const take = (i) => { used.add(i); used.add(mirror(i)); };
+
+    // Opening: where the start cells are.
+    let botStart = 6;
+    if (options.opening === 'random') botStart = shuffled(topHalf.filter((i) => i < 13))[0];
+    take(botStart);
+    setStage(mainDots.eq(botStart), 5, 0);
+    setStage(mainDots.eq(mirror(botStart)), 5, 1);
+    if (options.opening === 'random') {
+        // Two more cells each, 1-3 dots, mirrored.
+        shuffled(topHalf.filter((i) => !used.has(i))).slice(0, 2).forEach((i) => {
+            const st = 1 + Math.floor(Math.random() * 3);
+            take(i);
+            setStage(mainDots.eq(i), st, 0);
+            setStage(mainDots.eq(mirror(i)), st, 1);
+        });
+    }
+
+    // Board: blocked cells or neutral cells that already hold dots, mirrored.
+    // Keep them off the start cells and their neighbours.
+    const near = new Set();
+    [botStart, mirror(botStart)].forEach((s) => { near.add(s); neighborsOf(s).forEach((k) => near.add(k)); });
+    const free = shuffled(topHalf.filter((i) => !used.has(i) && !near.has(i)));
+    if (options.board === 'blocked') {
+        free.slice(0, 2).forEach((i) => {
+            take(i);
+            mainDots.eq(i).addClass('rtr-blocked');
+            mainDots.eq(mirror(i)).addClass('rtr-blocked');
+        });
+        if (typeof mainRebuildNeighbors === 'function') mainRebuildNeighbors();
+    } else if (options.board === 'prefilled') {
+        free.slice(0, 3).forEach((i) => {
+            const st = 1 + Math.floor(Math.random() * 3);
+            take(i);
+            setStage(mainDots.eq(i), st, -1);
+            setStage(mainDots.eq(mirror(i)), st, -1);
+        });
+    }
+
+    // Head start (handicap): extra 3-dot cells next to one side's start.
+    if (options.handicap !== 0) {
+        const actor = options.handicap > 0 ? 1 : 0;
+        const start = actor === 0 ? botStart : mirror(botStart);
+        const b = readBoard();
+        neighborsOf(start).filter((k) => b.owner[k] === NONE && b.stage[k] === 0)
+            .slice(0, Math.abs(options.handicap))
+            .forEach((k) => setStage(mainDots.eq(k), 3, actor));
+    }
+}
+
 function startBeatGame() {
     $('body').addClass('rtr-active rtr-beat-style');
     $('<div class="rtr-beat"><div class="rtr-beat-label"></div><div class="rtr-beat-bar"><i></i></div></div>').appendTo('.field');
     running = true;
     renderCounts();
     showRulesHint();
-    later(startBeat, 1200);
+    if (typeof mainResetTimer === 'function') mainResetTimer();
+    if (typeof mainShowTimer === 'function') mainShowTimer();
+    beat.placed = [0, 0];
+    if (options.opening === 'placement') startPlacement();
+    else waitForFirstMove();
+}
+
+// Nothing runs until you make your first move: the clock and the beats
+// start with it.
+function waitForFirstMove() {
+    beat.phase = 'wait';
+    const bar = $('.rtr-beat-bar > i')[0];
+    if (bar) { bar.style.transition = 'none'; bar.style.transform = 'scaleX(1)'; }
+    $('.rtr-beat').removeClass('rtr-beat--1 landing passed').addClass('rtr-beat--2 open');
+    $('.rtr-beat-label').text(options.pie
+        ? 'First move (pie rule)'
+        : 'Pick a cell to start');
+}
+
+const PLACEMENTS = 2;     // starting cells each side places
+const PLACE_STAGE = 2;    // dots in a placed cell
+
+function startPlacement() {
+    beat.phase = 'place';
+    const bar = $('.rtr-beat-bar > i')[0];
+    if (bar) { bar.style.transition = 'none'; bar.style.transform = 'scaleX(1)'; }
+    $('.rtr-beat').removeClass('rtr-beat--1 landing passed').addClass('rtr-beat--2 open');
+    $('.rtr-beat-label').text('Place a starting cell (' + (beat.placed[1] + 1) + ' of ' + PLACEMENTS + ')');
+}
+
+function placeCell(actor, idx) {
+    setStage(mainDots.eq(idx), PLACE_STAGE, actor);
+    mark(idx, actor + 1, 0, actor === 0 ? 'Bot' : 'You');
+    setTimeout(() => $('.rtr-mark').remove(), 700);
+    beat.placed[actor]++;
+    renderCounts();
+}
+
+function botPlace() {
+    const b = readBoard();
+    let best = null;
+    for (let i = 0; i < b.owner.length; i++) {
+        if (b.owner[i] !== NONE || b.stage[i] !== 0) continue;
+        const after = cloneBoard(b);
+        after.owner[i] = BOT;
+        after.stage[i] = PLACE_STAGE;
+        // Close to its own cells and to the front is good, next to a full enemy cell is not.
+        let v = material(after);
+        neighborsOf(i).forEach((k) => {
+            if (b.owner[k] === BOT) v += 0.15;
+            if (b.owner[k] === HUMAN && b.stage[k] >= STAGE_MAX - 1) v -= 0.6;
+        });
+        v += Math.random() * 0.2;
+        if (!best || v > best.v) best = { i, v };
+    }
+    return best ? best.i : -1;
+}
+
+function placementTap(idx) {
+    const b = readBoard();
+    if (b.owner[idx] !== NONE || b.stage[idx] !== 0) { floatText(idx, 'Pick an empty cell', 1, 'rtr-float--bad'); return false; }
+    beat.phase = 'placing';
+    placeCell(1, idx);
+    later(() => {
+        if (!running) return;
+        const bi = botPlace();
+        if (bi >= 0) placeCell(0, bi);
+        if (beat.placed[1] < PLACEMENTS) later(startPlacement, 500);
+        else later(waitForFirstMove, 500);
+    }, 500);
+    return true;
+}
+
+// Your first move. With the pie rule it lands on its own, and then the bot
+// decides whether to take your side.
+function firstMove(idx) {
+    if (typeof mainStartTimer === 'function') mainStartTimer();
+    if (!options.pie) {
+        beat.n = 0;
+        startBeat();
+        setPick(idx);
+        return true;
+    }
+    beat.phase = 'reveal';
+    beat.pieMove = true;
+    mark(idx, 2, 1);
+    const owner = readBoard().owner[idx];
+    $('.rtr-beat').removeClass('open').addClass('landing');
+    $('.rtr-beat-label').text('Your first move…');
+    beat.queue = [{ actor: 1, idx, owner }];
+    later(runNextMove, CONFIG.BEAT_REVEAL_MS);
+    return true;
+}
+
+// Pie rule: after your first move, the bot takes whichever side looks better.
+function pieDecision() {
+    const b = readBoard();
+    const keep = material(b);       // the bot's side as it is
+    const swap = -keep;             // the bot would get your side
+    const swapped = swap > keep + 0.3;
+    if (swapped) {
+        mainDots.each(function () {
+            const p1 = this.classList.contains(mainPlayerArray[0]);
+            const p2 = this.classList.contains(mainPlayerArray[1]);
+            if (p1 !== p2) {
+                this.classList.toggle(mainPlayerArray[0]);
+                this.classList.toggle(mainPlayerArray[1]);
+            }
+        });
+        renderCounts();
+    }
+    $('.rtr-beat').removeClass('landing');
+    $('.rtr-beat-label').text(swapped ? 'The bot took your side!' : 'The bot kept its side');
+    // Whoever did not make the first move goes first next.
+    beat.n = swapped ? 0 : 1;
+    later(startBeat, 1400);
 }
 
 function startBeat() {
     if (!running) return;
     beat.n++;
-    beat.first = beat.n % 2 === 1 ? 1 : 0; // you go first on beat 1
+    beat.first = beat.n % 2 === 1 ? 1 : 0; // you go first on odd beats
     beat.phase = 'pick';
     beat.pick = [-1, -1];
     const b = readBoard();
@@ -767,8 +1024,14 @@ function beatTap(actor, $dot) {
     const idx = mainDots.index($dot);
     if (idx < 0) return false;
     $('.rtr-hint').addClass('gone');
-    if (beat.phase !== 'pick') return false; // taps while moves land don't carry over
     const b = readBoard();
+    if (b.owner[idx] === BLOCK) return false;
+    if (beat.phase === 'place') return placementTap(idx);
+    if (beat.phase === 'wait') {
+        if (b.owner[idx] === BOT) { floatText(idx, 'Not yours', 1, 'rtr-float--bad'); return false; }
+        return firstMove(idx);
+    }
+    if (beat.phase !== 'pick') return false; // taps while moves land don't carry over
     if (b.owner[idx] === BOT) { floatText(idx, 'Not yours', 1, 'rtr-float--bad'); return false; }
     if (beat.pick[1] === idx) return true; // tapping your pick again keeps it
     setPick(idx);
@@ -858,6 +1121,7 @@ function finishBeat() {
     $('.rtr-mark').not('.rtr-mark--pre').remove();
     beat.phase = 'idle';
     renderCounts();
+    if (beat.pieMove) { beat.pieMove = false; pieDecision(); return; }
     if (CONFIG.BEAT_NEXT_MS > 0) later(startBeat, CONFIG.BEAT_NEXT_MS);
     else startBeat();
 }
@@ -886,13 +1150,13 @@ function renderCounts() {
 function botChoose(b) {
     let best = null;
     for (let i = 0; i < b.owner.length; i++) {
-        if (b.owner[i] === HUMAN) continue;
+        if (b.owner[i] !== BOT && b.owner[i] !== NONE) continue;
         const after = simulateIncrement(cloneBoard(b), i, BOT);
         const now = material(after);
         let worst = now;
         if (Math.abs(now) < 1000) {
             for (let j = 0; j < after.owner.length; j++) {
-                if (after.owner[j] === BOT) continue;
+                if (after.owner[j] !== HUMAN && after.owner[j] !== NONE) continue;
                 const v = material(simulateIncrement(cloneBoard(after), j, HUMAN));
                 if (v < worst) worst = v;
             }
