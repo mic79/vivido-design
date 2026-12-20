@@ -64,7 +64,7 @@
     this._highlights = [];  // tutorial: pulsing "tap here" rings
     this._marks = [];       // Blitz: picked cells [{ i, color, dashed }]
     this._bar = null;       // Blitz: beat bar { frac, color }
-    this._barMesh = this._barTrack = this._markRings = null;   // rebuilt with the field
+    this._barMesh = this._barTrack = this._markRings = this._beatLabel = this._markGeo = null;   // rebuilt with the field
     this._queue = [];
     this._stepAt = 0;
     this._fx = [];       // ripples + floating texts
@@ -440,16 +440,38 @@
     this._marks = (list || []).slice();
     this._dirty = true;
   };
-  /** Blitz: the beat bar under the field. frac 0..1 (null hides it). */
-  View.prototype.setBar = function (frac, color) {
-    if (frac == null) { this._bar = null; if (this._barMesh) this._barMesh.visible = this._barTrack.visible = false; return; }
-    this._bar = { frac: Math.max(0, Math.min(1, frac)), color: color || '#ffffff' };
+  /** A canvas-textured plane (Blitz beat label and mark badges). */
+  function canvasPlane(wM, hM, cw, ch) {
+    var c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    var tex = new THREE.CanvasTexture(c);
+    if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    var mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    var mesh = new THREE.Mesh(new THREE.PlaneGeometry(wM, hM), mat);
+    mesh.renderOrder = OV_ORDER + 0.2; mesh.frustumCulled = false;
+    return { mesh: mesh, canvas: c, ctx: c.getContext('2d'), tex: tex, key: '' };
+  }
+  var BEAT_FONT = "'Roboto Condensed', 'Arial Narrow', Arial, sans-serif";
+  /** Height (m) the Blitz beat panel takes under the field: things below it move down by this. */
+  View.BEAT_PANEL_H = 0.095;
+
+  /**
+   * Blitz beat panel under the field, like the flat game's: a bar in the colour of whoever moves
+   * first this beat (empties as the pick time runs out), and the beat's text in that colour below.
+   * o: { frac 0..1, color, text, textColor, alpha } — null hides it.
+   */
+  View.prototype.setBeat = function (o) {
+    if (!o) {
+      this._bar = null;
+      if (this._barMesh) this._barMesh.visible = this._barTrack.visible = this._beatLabel.mesh.visible = false;
+      return;
+    }
+    this._bar = o;
     if (!this._barMesh) {
-      var W = (this.pxW - 2 * M) * METERS_PER_PX, h = 0.012;
-      var y = -(this.pxH / 2 + 14) * METERS_PER_PX;
+      var W = (this.pxW - 2 * M) * METERS_PER_PX, h = 0.016;
+      var y = -(this.pxH / 2 + 12) * METERS_PER_PX;
       var geo = new THREE.PlaneGeometry(1, 1);
       geo.translate(0.5, 0, 0);           // grows from the left edge
-      this._barTrack = new THREE.Mesh(geo, ovMat(0.25));
+      this._barTrack = new THREE.Mesh(geo, ovMat(0.22));
       this._barMesh = new THREE.Mesh(geo, ovMat(0.95));
       [this._barTrack, this._barMesh].forEach(function (m, k) {
         m.position.set(-W / 2, y, OV_Z + k * 0.0002); m.renderOrder = OV_ORDER; m.frustumCulled = false;
@@ -457,11 +479,32 @@
       }, this);
       this._barTrack.scale.set(W, h, 1);
       this._barW = W; this._barH = h;
+      var lab = this._beatLabel = canvasPlane(W, W * 116 / 1024, 1024, 116);
+      lab.mesh.position.set(0, y - h / 2 - 0.004 - (W * 116 / 1024) / 2, OV_Z);
+      this.root.add(lab.mesh);
     }
-    this._barTrack.visible = this._barMesh.visible = true;
-    this._barMesh.scale.set(Math.max(1e-4, this._barW * this._bar.frac), this._barH, 1);
-    this._barMesh.material.color.set(this._bar.color);
+    this._barTrack.visible = this._barMesh.visible = this._beatLabel.mesh.visible = true;
+    var frac = Math.max(0, Math.min(1, o.frac == null ? 1 : o.frac));
+    this._barMesh.scale.set(Math.max(1e-4, this._barW * frac), this._barH, 1);
+    this._barMesh.material.color.set(o.color || '#ffffff');
+    this._barMesh.material.opacity = o.alpha == null ? 0.95 : o.alpha;
+    var L = this._beatLabel, key = (o.text || '') + '|' + (o.textColor || o.color);
+    if (L.key !== key) {
+      L.key = key;
+      var g = L.ctx, cw = L.canvas.width, ch = L.canvas.height;
+      g.clearRect(0, 0, cw, ch);
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      var size = 84;
+      g.font = '700 ' + size + 'px ' + BEAT_FONT;
+      while (size > 30 && g.measureText(o.text || '').width > cw - 40) { size -= 4; g.font = '700 ' + size + 'px ' + BEAT_FONT; }
+      g.lineJoin = 'round'; g.lineWidth = 10; g.strokeStyle = 'rgba(10,16,22,0.85)';
+      g.strokeText(o.text || '', cw / 2, ch / 2 + 2);
+      g.fillStyle = o.textColor || o.color || '#ffffff';
+      g.fillText(o.text || '', cw / 2, ch / 2 + 2);
+      L.tex.needsUpdate = true;
+    }
   };
+  View.prototype.setBar = function (frac, color) { this.setBeat(frac == null ? null : { frac: frac, color: color, text: '' }); };
 
   View.prototype.setHighlights = function (list) {
     this._highlights = (list || []).slice();
@@ -668,26 +711,50 @@
       }
       ring.position.set(q.x, q.y, OV_Z); ring.scale.setScalar(R * cp);
     }
+    // Blitz picks: a thick ring in the picker's colour, a 1 / 2 badge (landing order) and a name,
+    // like the flat game's .rtr-mark
     this._markRings = this._markRings || [];
+    if (!this._markGeo) this._markGeo = new THREE.RingGeometry(0.84, 1, 48);
     var mk;
     for (mk = 0; mk < this._marks.length; mk++) {
       var mm = this._marks[mk], mr = this._markRings[mk];
       if (!mr) {
-        mr = this._markRings[mk] = [
-          new THREE.Mesh(this._ovRingGeo, ovMat(0.95)),
-          new THREE.Mesh(dashedRingGeo(28.75 * K * cp, 31.25 * K * cp, 6 * K * cp, 5 * K * cp), ovMat(0.95))
-        ];
-        mr.forEach(function (m) { m.renderOrder = OV_ORDER; m.frustumCulled = false; this.root.add(m); }, this);
+        mr = this._markRings[mk] = { ring: new THREE.Mesh(this._markGeo, ovMat(0.95)), tag: canvasPlane(0.17, 0.17, 256, 256) };
+        mr.ring.renderOrder = OV_ORDER; mr.ring.frustumCulled = false;
+        this.root.add(mr.ring); this.root.add(mr.tag.mesh);
       }
-      var mp = this._cellXY(mm.i), off = mk * 0.00005;
-      var use = mr[mm.dashed ? 1 : 0], other = mr[mm.dashed ? 0 : 1];
-      other.visible = false;
-      use.visible = mm.i >= 0 && mm.i < this.layout.count;
-      use.position.set(mp.x, mp.y, OV_Z + off);
-      if (!mm.dashed) use.scale.setScalar((mk ? 34 : 30) * K * cp);  // two picks on one cell stay visible
-      use.material.color.set(mm.color || '#ffffff');
+      var mp = this._cellXY(mm.i), off = mk * 0.00005, ok = mm.i >= 0 && mm.i < this.layout.count;
+      var col = mm.color || '#ffffff';
+      mr.ring.visible = mr.tag.mesh.visible = ok;
+      mr.ring.position.set(mp.x, mp.y, OV_Z + off);
+      mr.ring.scale.setScalar((mk && this._marks[0].i === mm.i ? 40 : 34) * K * cp);  // two picks on one cell stay visible
+      mr.ring.material.color.set(col);
+      mr.ring.material.opacity = mm.dim ? 0.5 : 0.95;
+      var shift = mk && this._marks[0].i === mm.i ? 0.012 : 0;
+      mr.tag.mesh.position.set(mp.x + shift, mp.y - shift, OV_Z + 0.0003 + off);
+      var tkey = (mm.order || '') + '|' + (mm.label || '') + '|' + col;
+      if (mr.tag.key !== tkey) {
+        mr.tag.key = tkey;
+        var g = mr.tag.ctx;
+        g.clearRect(0, 0, 256, 256);
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        if (mm.order) {          // badge at the ring's top right
+          g.beginPath(); g.arc(198, 58, 36, 0, Math.PI * 2);
+          g.fillStyle = col; g.fill();
+          g.lineWidth = 6; g.strokeStyle = '#ffffff'; g.stroke();
+          g.fillStyle = '#ffffff'; g.font = '700 50px ' + BEAT_FONT;
+          g.fillText(String(mm.order), 198, 61);
+        }
+        if (mm.label) {          // name under the ring
+          g.font = '700 44px ' + BEAT_FONT;
+          g.lineJoin = 'round'; g.lineWidth = 9; g.strokeStyle = '#ffffff';
+          g.strokeText(mm.label, 128, 230);
+          g.fillStyle = col; g.fillText(mm.label, 128, 230);
+        }
+        mr.tag.tex.needsUpdate = true;
+      }
     }
-    for (; mk < this._markRings.length; mk++) this._markRings[mk][0].visible = this._markRings[mk][1].visible = false;
+    for (; mk < this._markRings.length; mk++) this._markRings[mk].ring.visible = this._markRings[mk].tag.mesh.visible = false;
     var bc = this._botChoice;
     this._botRing.visible = bc >= 0 && bc < this.layout.count;
     if (this._botRing.visible) {

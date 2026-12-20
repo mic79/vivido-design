@@ -269,7 +269,7 @@
     var b = this.boards && this.boards.shared;
     if (b && b.view) {
       if (b.view.setMarks) b.view.setMarks([]);
-      if (b.view.setBar) b.view.setBar(null);
+      if (b.view.setBeat) b.view.setBeat(null);
     }
   };
 
@@ -337,13 +337,26 @@
     this._blitzBar(now);
   };
 
+  // The beat panel under the field (flat .rtr-beat): bar + text in the colour of whoever moves
+  // first this beat; grey and pulsing while the moves land (taps don't count then).
   C._blitzBar = function (now) {
     var bz = this._blitz, b = this.boards.shared;
-    if (!bz || !b.view.setBar) return;
-    var col = this._sideColorCss(bz.first);
-    if (bz.phase === 'pick') b.view.setBar((bz.endAt - now) / CFG.BEAT_MS, col);
-    else if (bz.phase === 'wait' || bz.phase === 'place') b.view.setBar(1, this._sideColorCss('blue'));
-    else b.view.setBar(1, '#5d6b7a');   // grey while moves land: taps don't count
+    if (!bz || !b.view.setBeat) return;
+    var o = { frac: 1, text: bz.label };
+    if (bz.phase === 'pick') {
+      o.color = this._sideColorCss(bz.first);
+      o.frac = (bz.endAt - now) / CFG.BEAT_MS;
+      // short pulse when the pick opens
+      var age = now - (bz.pickAt || 0);
+      if (age < 350) o.alpha = 0.95 - 0.5 * Math.sin(Math.PI * age / 350);
+    } else if (bz.phase === 'wait' || bz.phase === 'place' || bz.phase === 'placing') {
+      o.color = this._sideColorCss('blue');
+    } else {
+      o.color = '#b4b4b4';
+      o.alpha = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(now / 700 * Math.PI));
+      o.textColor = bz.passed ? '#999999' : '#b4b4b4';
+    }
+    b.view.setBeat(o);
   };
 
   C._blitzSetLabel = function (text) {
@@ -356,11 +369,14 @@
     var bz = this._blitz, b = this.boards.shared, list = [];
     if (!bz) { b.view.setMarks([]); return; }
     if (bz.phase === 'pick') {
-      if (bz.pick.blue >= 0) list.push({ i: bz.pick.blue, color: this._sideColorCss('blue') });
+      if (bz.pick.blue >= 0) list.push({ i: bz.pick.blue, color: this._sideColorCss('blue'), label: 'Picked' });
     } else if (bz.phase === 'reveal' || bz.phase === 'resolve') {
+      // 1 and 2: the order the moves land in
       bz.queue.forEach(function (m) {
-        list.push({ i: m.idx, color: this._sideColorCss(m.side), dashed: m.side === 'red' });
+        list.push({ i: m.idx, color: this._sideColorCss(m.side), order: m.order, label: m.side === 'blue' ? 'You' : 'Bot' });
       }, this);
+    } else if (bz.placeMark) {
+      list.push({ i: bz.placeMark.i, color: this._sideColorCss(bz.placeMark.side), label: bz.placeMark.side === 'blue' ? 'You' : 'Bot' });
     }
     b.view.setMarks(list);
   };
@@ -368,6 +384,7 @@
   C._blitzWaitFirst = function () {
     var bz = this._blitz;
     bz.phase = 'wait';
+    bz.placeMark = null;
     this._blitzMarks();
     this._blitzSetLabel(bz.opts.pie ? 'First move (pie rule)' : 'Pick a cell to start');
   };
@@ -385,6 +402,8 @@
     b.view.syncFrom(b.state);
     b.view.flashCells([idx]);
     this._blitz.placed[side]++;
+    this._blitz.placeMark = { i: idx, side: side };
+    this._blitzMarks();
     this._sfx('rotate', { volume: 0.3 });
     this._refreshScores();
   };
@@ -430,7 +449,7 @@
     }
     bz.phase = 'reveal';
     bz.pieMove = true;
-    bz.queue = [{ side: 'blue', idx: idx, owner: this.boards.shared.state.owner[idx] }];
+    bz.queue = [{ side: 'blue', idx: idx, owner: this.boards.shared.state.owner[idx], order: 1 }];
     this._blitzMarks();
     this._blitzSetLabel('Your first move…');
     this._blitzLater(this._blitzRunNext, CFG.REVEAL_MS);
@@ -445,6 +464,9 @@
     bz.phase = 'pick';
     bz.pick = { blue: -1, red: -1 };
     bz.queue = [];
+    bz.passed = false;
+    bz.placeMark = null;
+    bz.pickAt = performance.now();
     bz.pick.red = botChoose(this.boards.shared.state);
     bz.endAt = performance.now() + CFG.BEAT_MS;
     this._blitzMarks();
@@ -467,7 +489,8 @@
     var order = bz.first === 'blue' ? ['blue', 'red'] : ['red', 'blue'];
     // Remember who owned each picked cell: a move only lands if that is still true
     var moves = order.filter(function (s) { return bz.pick[s] >= 0; })
-      .map(function (s) { return { side: s, idx: bz.pick[s], owner: st.owner[bz.pick[s]] }; });
+      .map(function (s, k) { return { side: s, idx: bz.pick[s], owner: st.owner[bz.pick[s]], order: k + 1 }; });
+    bz.passed = bz.pick.blue < 0;
     if (moves.length === 2 && moves[0].idx === moves[1].idx) moves[1].clash = true;
     bz.queue = moves;
     this._blitzMarks();
@@ -589,12 +612,23 @@
   C._updateTurnTint = function () {
     if (!(this._blitzMatch && this._blitz && this.matchActive)) return origTint.apply(this, arguments);
     var b = this.boards.shared, bz = this._blitz;
-    var side = bz.phase === 'pick' ? bz.first : (bz.phase === 'resolve' && bz.move ? bz.move.side : 'blue');
-    var c = R.code(side);
+    // Rim: whoever moves first while you pick, the mover while a move lands, dim while picks show
+    var side = bz.phase === 'pick' ? bz.first : (bz.phase === 'resolve' && bz.move ? bz.move.side
+      : (bz.phase === 'reveal' ? null : 'blue'));
     b.view.setTurnColor(R.code('blue'));   // empty dots: where you can pick
-    b.view.setRim(c, 0);
+    b.view.setRim(side ? R.code(side) : null, 0);
     if (this._envGroup && this._envGroup.userData.setRimColor) this._envGroup.userData.setRimColor(b.view._rimTarget);
   };
+
+  // The Menu pill under the field moves down below the beat panel during Blitz
+  var origFootPos = C._footPos;
+  if (origFootPos) {
+    C._footPos = function (side) {
+      var p = origFootPos.apply(this, arguments);
+      if (this._blitzMatch && this._blitz && this.matchActive) p.y -= (global.DotBoard && global.DotBoard.View && global.DotBoard.View.BEAT_PANEL_H) || 0.085;
+      return p;
+    };
+  }
 
   // ── Options card (flat Blitz options view) ──────────────────────────────
   var origStart = C.startOfflineBotMatch;
