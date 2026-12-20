@@ -11,7 +11,7 @@ import { isEven, hexToRgb, showTimer, resetTimer, startTimer, stopTimer, getStag
 // Import Bot Logic
 import { getBotMove } from './modules/botLogic.js';
 // Import Real-Time Resource Mode Module
-import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220e';
+import * as rtrMode from './modules/realTimeResourceMode.js?v=20261220f';
 
 // Assume other modules will be imported later if needed
 // import * as state from './modules/state.js';
@@ -720,7 +720,9 @@ function showIncrementAnimation(targetDot, incrementValue = 1, player = currentP
   });
 
   if (incrementSound) {
-    const currentPitch = basePitch + (chainReactionCounter * pitchStep);
+    let currentPitch = basePitch + (chainReactionCounter * pitchStep);
+    // Blitz chains can run 60+ steps late in a match: stop rising at one octave.
+    if (gameMode === 'realTimeResource') currentPitch = Math.min(currentPitch, 2);
     incrementSound.rate(currentPitch);
     incrementSound.play();
     chainReactionCounter++;
@@ -3633,6 +3635,7 @@ try {
         buildMapFromStringFunc: buildMapFromString,
         burstTogetherFunc: burstTogether,
         rebuildDotNeighborsFunc: buildDotNeighbors,
+        resetChainSoundFunc: function () { chainReactionCounter = 0; }, // each move's sound starts at the base pitch
         getDotNeighborsFunc: function () {
           if (dotNeighbors.length !== dots.length) buildDotNeighbors();
           return dotNeighbors;

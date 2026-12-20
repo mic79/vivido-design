@@ -166,6 +166,7 @@ let mainSetDots = null;
 let mainGetDotNeighbors = null;
 let mainBurstTogether = null;
 let mainRebuildNeighbors = null;
+let mainResetChainSound = null;
 
 let $player1ScoreDisplay = null;
 let $player2ScoreDisplay = null;
@@ -185,6 +186,7 @@ export function initialize(refs) {
     mainGetDotNeighbors = refs.getDotNeighborsFunc;
     mainBurstTogether = refs.burstTogetherFunc;
     mainRebuildNeighbors = refs.rebuildDotNeighborsFunc;
+    mainResetChainSound = refs.resetChainSoundFunc;
     $player1ScoreDisplay = $('#player-1-score');
     $player2ScoreDisplay = $('#player-2-score');
 }
@@ -400,6 +402,9 @@ function counterTargets(idx, actor) {
 }
 
 function applyIncrement(idx, actor) {
+    // Clicks in this mode skip script.js's own reset, so without this the
+    // pop sound kept rising in pitch for the whole match.
+    if (typeof mainResetChainSound === 'function') mainResetChainSound();
     const $dot = mainDots.eq(idx);
     chainInProgress = true;
     pendingAction = { bursts: [{ actor, idx }], before: readBoard().owner };
@@ -482,6 +487,7 @@ function burst(idx, fuse) {
 
 // Several full cells burst at the same moment; their waves spread side by side.
 function applyTogether(list) {
+    if (typeof mainResetChainSound === 'function') mainResetChainSound();
     chainInProgress = true;
     pendingAction = { bursts: list, before: readBoard().owner };
     if (list.some((x) => x.actor !== list[0].actor)) list.forEach(({ idx, actor }) => floatText(idx, 'Together!', actor, 'rtr-float--counter'));
