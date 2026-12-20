@@ -16,7 +16,7 @@ export const FAQ_ENTRIES = [
     category: 'basics',
     question: 'What is Valu?',
     answer:
-      'Valu is a personal finance tracker that stores all your data in your own Google Sheets \u2014 no servers, no subscriptions, full privacy. ' +
+      'Valu is a personal finance tracker that stores all your data in your own Google Sheets \u2014 no Valu database, no subscriptions, full privacy. ' +
       'You can track expenses, income, account balances, set category goals, and see how your money flows over time.\n\n' +
       'With **Smart Insights**, you can get ~80% of the financial picture with ~10% of the effort \u2014 ' +
       'just track balances and income, and Valu estimates your spending automatically.\n\n' +

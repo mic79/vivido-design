@@ -43,6 +43,11 @@ export default {
                 Your data is stored exclusively in Google Sheets on your own Google Drive. Valu never sends your financial data to any external server.
                 The app runs entirely in your browser — even the Valu assistant works 100% on-device with no cloud AI.
               </p>
+              <p style="font-size:14px;line-height:1.6;color:var(--color-text-secondary);margin-top:10px;">
+                <a href="https://valu-app.com/privacy/" target="_blank" rel="noopener" style="color:var(--color-primary);">Privacy policy</a>
+                &nbsp;·&nbsp;
+                <a href="https://valu-app.com/terms/" target="_blank" rel="noopener" style="color:var(--color-primary);">Terms of use</a>
+              </p>
             </div>
           </div>
 

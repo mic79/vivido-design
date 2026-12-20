@@ -246,6 +246,7 @@
           showSignInFromLanding.value = false;
           currentPage.value = 'home';
           applyDemoShellState();
+          currentPage.value = readHash(); // open the page named in the address, e.g. ?demo#faq
         }
 
         function leaveDemoToSignIn() {
@@ -667,7 +668,7 @@
         onMounted(() => {
           if (requestedDemo) {
             startQuickLookDemo();
-            window.history.replaceState({}, '', window.location.pathname);
+            window.history.replaceState({}, '', window.location.pathname + window.location.hash);
           } else {
             setTimeout(() => { landingShowCtas.value = true; }, 2000);
           }
@@ -698,7 +699,14 @@
             }
           });
 
+          // Reload once when an *updated* worker takes over. The very first install also fires
+          // controllerchange (nothing controlled the page before), and reloading then would only
+          // throw away what the user is already doing (e.g. a Quick look opened with ?demo).
+          const hadController = !!navigator.serviceWorker.controller;
+          let reloading = false;
           navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (!hadController || reloading) return;
+            reloading = true;
             window.location.reload();
           });
         }
